@@ -1,0 +1,143 @@
+/*
+ * Copyright (c) 2026 Marco Morosi
+ *
+ * Licensed under the EUPL, Version 1.2 or - as soon they will be approved by
+ * the European Commission - subsequent versions of the EUPL (the "Licence");
+ * You may not use this work except in compliance with the Licence.
+ * You may obtain a copy of the Licence at:
+ *
+ * https://joinup.ec.europa.eu/software/page/eupl
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the Licence is distributed on an "AS IS" basis,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the Licence for the specific language governing permissions and
+ * limitations under the Licence.
+ */
+package com.cuscus.wifiscreenstreaming.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/*
+ * Module: ui/licences
+ *
+ * The licences of this application and of what it ships with, read from
+ * the assets: nothing is fetched, the screen works without any network.
+ * The same list is in THIRD_PARTY_NOTICES.md; a new library goes into both.
+ */
+
+/** One component and the licence text (an asset under licenses/) that covers it. */
+private class Component(val name: String, val what: String, val licence: String, val file: String)
+
+private val COMPONENTS = listOf(
+    Component(
+        "WiFi Screen Streaming", "this application, by Marco Morosi",
+        "European Union Public Licence 1.2", "EUPL-1.2.txt"
+    ),
+    Component(
+        "Bouncy Castle (bcprov)", "X25519, Ed25519, J-PAKE, ChaCha20-Poly1305",
+        "MIT licence", "BouncyCastle.txt"
+    ),
+    Component(
+        "Jetpack Compose, Material 3, Material icons", "the interface (Google, the Android Open Source Project)",
+        "Apache License 2.0", "Apache-2.0.txt"
+    ),
+    Component(
+        "AndroidX Activity, Core, Lifecycle, SplashScreen, Graphics Shapes", "the application shell (Google, AOSP)",
+        "Apache License 2.0", "Apache-2.0.txt"
+    ),
+    Component(
+        "Kotlin standard library, kotlinx.coroutines", "the language runtime (JetBrains)",
+        "Apache License 2.0", "Apache-2.0.txt"
+    )
+)
+
+/** The list of components; one of them opens its licence text. */
+@Composable
+fun LicensesDialog(onClose: () -> Unit) {
+    var open by remember { mutableStateOf<Component?>(null) }
+    val shown = open
+    if (shown != null) {
+        LicenceText(shown, onBack = { open = null })
+        return
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
+        title = { Text("Open-source licences") },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "This application and the libraries it is built with. Tap one to read its licence.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                for (c in COMPONENTS) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth().clickable { open = c }
+                    ) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text(c.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(c.what, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(c.licence, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun LicenceText(component: Component, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val text = remember(component.file) {
+        runCatching {
+            context.assets.open("licenses/${component.file}").use { it.readBytes().toString(Charsets.UTF_8) }
+        }.getOrElse { "The licence text is missing from this build: ${component.licence}." }
+    }
+    AlertDialog(
+        onDismissRequest = onBack,
+        confirmButton = { TextButton(onClick = onBack) { Text("Back") } },
+        title = { Text(component.licence) },
+        text = {
+            Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
+                Text(component.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = 11.sp),
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+        }
+    )
+}

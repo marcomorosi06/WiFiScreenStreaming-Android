@@ -1,7 +1,7 @@
 /*
  * Copyright (c) 2026 Marco Morosi
  *
- * Licensed under the EUPL, Version 1.2 or – as soon they will be approved by
+ * Licensed under the EUPL, Version 1.2 or - as soon they will be approved by
  * the European Commission - subsequent versions of the EUPL (the "Licence");
  * You may not use this work except in compliance with the Licence.
  * You may obtain a copy of the Licence at:
@@ -31,6 +31,8 @@ import androidx.compose.ui.platform.LocalContext
 fun WiFiScreenStreamingTheme(
     dark: Boolean = isSystemInDarkTheme(),
     dynamic: Boolean = true,
+    /** Calm motion: the standard scheme, whose springs do not bounce, for Material's own components too. */
+    calm: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -44,7 +46,7 @@ fun WiFiScreenStreamingTheme(
 
     MaterialExpressiveTheme(
         colorScheme = colors,
-        motionScheme = MotionScheme.expressive(),
+        motionScheme = if (calm) MotionScheme.standard() else MotionScheme.expressive(),
         typography = Typography,
         content = content
     )

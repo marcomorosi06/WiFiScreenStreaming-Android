@@ -2,22 +2,43 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Android asks for this for any socket, the local network included.
+         The application only ever talks to numeric addresses of the local
+         network: it never connects to the Internet and resolves no name. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- To follow Wi-Fi and hotspot changes while sharing. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Only to keep the Wi-Fi radio out of power save while a session runs
+         (WifiAwake): it changes how the radio sleeps, not where data goes. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!-- Sharing this screen: a foreground service, always with its notification. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Android 16: the sharing notification may be shown as a Live Update (top of the
+         shade, a chip in the status bar). Not a runtime permission; the person can turn
+         Live Updates off for this app in the system settings. -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <!-- Only to capture what this device plays while sharing, if the person turns the sound on. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <!-- No backup of any kind: the key of this device and the paired devices
+         stay on this device, and so do the settings. -->
     <application
-        android:allowBackup="true"
-        android:usesCleartextTraffic="true"
+        android:allowBackup="false"
+        android:usesCleartextTraffic="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.WiFiScreenStreaming">
+        android:theme="@style/Theme.WiFiScreenStreaming"
+        tools:targetApi="31">
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale"
             android:exported="true"
             android:label="@string/app_name"
             android:screenOrientation="fullSensor"
@@ -29,6 +50,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".CastService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
     </application>
 
 </manifest>

@@ -1,7 +1,7 @@
 /*
  * Copyright (c) 2026 Marco Morosi
  *
- * Licensed under the EUPL, Version 1.2 or – as soon they will be approved by
+ * Licensed under the EUPL, Version 1.2 or - as soon they will be approved by
  * the European Commission - subsequent versions of the EUPL (the "Licence");
  * You may not use this work except in compliance with the Licence.
  * You may obtain a copy of the Licence at:
@@ -28,6 +28,13 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.graphics.shapes.Morph
 import androidx.graphics.shapes.RoundedPolygon
 import androidx.graphics.shapes.toPath
+
+/*
+ * Module: ui/shapes (Android)
+ *
+ * Material shapes (RoundedPolygon, normalised to a unit square) as Compose
+ * shapes: a fixed one, or a morph between two at some progress.
+ */
 
 class MorphShape(
     private val morph: Morph,
@@ -71,21 +78,6 @@ private fun place(size: Size, turn: Float): Matrix {
     }
     matrix.scale(size.width, size.height)
     return matrix
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-fun playfulShape(exclude: RoundedPolygon): RoundedPolygon {
-    val shapes = listOf(
-        MaterialShapes.Cookie9Sided,
-        MaterialShapes.Cookie12Sided,
-        MaterialShapes.Clover4Leaf,
-        MaterialShapes.Sunny,
-        MaterialShapes.Burst,
-        MaterialShapes.Flower,
-        MaterialShapes.Pill,
-        MaterialShapes.Gem
-    ).filter { it !== exclude }
-    return shapes.random()
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

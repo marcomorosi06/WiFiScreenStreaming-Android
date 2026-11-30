@@ -1,7 +1,7 @@
 /*
  * Copyright (c) 2026 Marco Morosi
  *
- * Licensed under the EUPL, Version 1.2 or – as soon they will be approved by
+ * Licensed under the EUPL, Version 1.2 or - as soon they will be approved by
  * the European Commission - subsequent versions of the EUPL (the "Licence");
  * You may not use this work except in compliance with the Licence.
  * You may obtain a copy of the Licence at:
@@ -26,6 +26,17 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalView
 
+/*
+ * Module: ui/haptics (Android)
+ *
+ * Every kick under the finger goes through here, named by what it means
+ * rather than by how it feels: a tap, a toggle, a step of a selector, a
+ * yes, a no, something that needs attention. Each one tries the most precise
+ * constant the Android version has and falls back to older ones. They go
+ * through the view, so they follow the system's own touch feedback setting
+ * as well as this application's switch; nothing here vibrates on its own.
+ */
+
 val LocalHapticsEnabled: ProvidableCompositionLocal<Boolean> = compositionLocalOf { true }
 
 @Immutable
@@ -39,10 +50,6 @@ class AppHaptics(
         for (constant in constants) {
             if (view.performHapticFeedback(constant)) return
         }
-        view.performHapticFeedback(
-            HapticFeedbackConstants.VIRTUAL_KEY,
-            HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
-        )
     }
 
     private fun sdk(min: Int, constant: Int): IntArray =
@@ -112,6 +119,30 @@ class AppHaptics(
         *chain(
             sdk(30, HapticFeedbackConstants.GESTURE_END),
             intArrayOf(HapticFeedbackConstants.CLOCK_TICK),
+            intArrayOf(HapticFeedbackConstants.VIRTUAL_KEY)
+        )
+    )
+
+    /** One step of a selector: the mode switch, a choice among a few values. */
+    fun segment() = fire(
+        *chain(
+            sdk(34, HapticFeedbackConstants.SEGMENT_FREQUENT_TICK),
+            intArrayOf(HapticFeedbackConstants.CLOCK_TICK),
+            intArrayOf(HapticFeedbackConstants.KEYBOARD_TAP)
+        )
+    )
+
+    /** Something went the way it should: a session opened, a device paired. */
+    fun success() = confirm()
+
+    /** Something did not work: a connection failed or was lost. */
+    fun failure() = reject()
+
+    /** Somebody asks something of this device: a request to watch, a code to compare. */
+    fun attention() = fire(
+        *chain(
+            sdk(30, HapticFeedbackConstants.GESTURE_START),
+            intArrayOf(HapticFeedbackConstants.LONG_PRESS),
             intArrayOf(HapticFeedbackConstants.VIRTUAL_KEY)
         )
     )
