@@ -47,6 +47,20 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Pin
+import androidx.compose.material.icons.rounded.QrCode
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -62,13 +76,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
+import com.cuscus.wifiscreenstreaming.core.WfssPair
 /*
  * Module: ui/receive (Android)
  *
- * The receiving half of the home screen: how to watch (picture, control),
- * the sonar that listens for transmitters on the local network, and the
- * list of what it found or what was typed by hand. Everything listed lives
- * in memory and is gone when the application closes.
+ * The receiving half of the home screen: how to watch (sound, control),
+ * the paired devices, and the two ways to pair with one more: type the
+ * code it shows, or pick it among the devices near by that show a PIN
+ * (WFAS v3 13.1). A paired device is found by the probes of WFAS v3,
+ * which only the two devices of the pair can make: nothing is announced,
+ * and nothing is listed that this device has not paired with.
  */
 
 @Composable
@@ -76,44 +93,29 @@ fun ReceivePane(state: HomeState, actions: HomeActions) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         WatchOptions(state, actions)
 
-        Radar(
-            scanning = state.looking || state.machines.none { it.online },
-            found = state.machines.count { it.online },
-            onManual = { actions.manual(true) }
-        )
-
-        val here = state.machines.filter { it.online }
-        val saved = state.machines.filter { !it.online }
-
-        if (here.isNotEmpty()) {
-            SectionTitle("Here now", "${here.size}")
-            here.forEachIndexed { index, machine ->
-                key("here-${machine.address}") { MachineRow(state, actions, machine, index) }
+        if (state.pairs.isNotEmpty()) {
+            SectionTitle("Paired devices", "${state.pairs.size}")
+            state.pairs.forEachIndexed { index, pair ->
+                key("pair-${pair.id}") {
+                    PairCard(
+                        pair = pair,
+                        live = state.current?.id == pair.id && state.phase == Phase.Live,
+                        busy = state.watching,
+                        enabled = state.protocolReady,
+                        index = index,
+                        onWatch = { actions.watch(pair) }
+                    )
+                }
             }
+        } else {
+            Nothing()
         }
-        if (saved.isNotEmpty()) {
-            // Typed in this run only: the list is not saved anywhere.
-            SectionTitle("Typed by hand")
-            saved.forEachIndexed { index, machine ->
-                key("saved-${machine.address}") { MachineRow(state, actions, machine, index) }
-            }
-        }
-        if (state.machines.isEmpty() && !state.looking) Nothing()
+
+        PairWays(state, actions)
     }
 }
 
-@Composable
-private fun MachineRow(state: HomeState, actions: HomeActions, machine: Machine, index: Int) {
-    MachineCard(
-        machine = machine,
-        live = state.current?.address == machine.address && state.phase == Phase.Live,
-        index = index,
-        onLink = { actions.link(machine) },
-        onForget = { actions.forget(machine) }
-    )
-}
-
-/** Picture and control: two tiles, the second only makes sense once the first is on. */
+/** Sound and control: how the next session is asked for. */
 @Composable
 private fun WatchOptions(state: HomeState, actions: HomeActions) {
     var warning by remember { mutableStateOf(false) }
@@ -131,60 +133,161 @@ private fun WatchOptions(state: HomeState, actions: HomeActions) {
             Overline("How to watch", Modifier.padding(start = 4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ToggleTile(
+                    icon = Icons.Rounded.GraphicEq,
+                    title = "Sound",
+                    detail = if (state.sound) "Encrypted like the picture" else "Picture only",
+                    checked = state.sound,
+                    onChange = { actions.setting("sound", it) },
+                    modifier = Modifier.weight(1f)
+                )
+                ToggleTile(
                     icon = Icons.Rounded.Mouse,
-                    title = "Control it",
-                    detail = if (state.wantsInput) "Touch, mouse and keys go to the other device" else "Only watch",
+                    title = "Control",
+                    detail = if (state.wantsInput) "May be asked; the other side types a code" else "Only watch",
                     checked = state.wantsInput,
                     // Turning control on waits for the warning; turning it off does not.
                     onChange = { on -> if (on) warning = true else actions.wantsInput(false) },
                     modifier = Modifier.weight(1f)
                 )
-                ToggleTile(
-                    icon = if (state.controlOnly) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                    title = if (state.controlOnly) "No picture" else "Picture",
-                    detail = when {
-                        !state.wantsInput -> "Turn on control to choose"
-                        state.controlOnly -> "A touchpad, nothing else"
-                        else -> "The screen of the other device"
-                    },
-                    checked = state.wantsInput && state.controlOnly,
-                    enabled = state.wantsInput,
-                    onChange = actions.controlOnly,
-                    modifier = Modifier.weight(1f)
-                )
             }
             AnimatedVisibility(
-                visible = state.wantsInput && state.controlOnly,
+                visible = state.wantsInput,
                 enter = expandVertically(Motion.defaultSpatial()) + fadeIn(),
                 exit = shrinkVertically(Motion.defaultSpatial()) + fadeOut()
             ) {
                 Text(
-                    text = "The other device will not send video or sound: your screen becomes a touchpad.",
+                    text = "The session opens with control possible; ask for it with the mouse button of the bar while watching. " +
+                        "WFSS never asks you for a password inside the remote screen.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 6.dp)
+                )
+            }
+            SoundDelay(state, actions)
+        }
+    }
+}
+
+/** The sound kept ready before the speakers: folded away, one line while closed. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SoundDelay(state: HomeState, actions: HomeActions) {
+    val touch = rememberAppHaptics()
+    var shown by remember { mutableStateOf(false) }
+    Column {
+        Surface(
+            onClick = { touch.tap(); shown = !shown },
+            shape = RoundedCornerShape(16.dp),
+            color = Color.Transparent,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(Modifier.padding(horizontal = 6.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Timer, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "Sound delay",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    "${state.soundDelay} ms",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    if (shown) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (shown) "Fold" else "Unfold",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        AnimatedVisibility(
+            visible = shown,
+            enter = expandVertically(Motion.defaultSpatial()) + fadeIn(),
+            exit = shrinkVertically(Motion.defaultSpatial()) + fadeOut()
+        ) {
+            Column(Modifier.padding(horizontal = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    SOUND_DELAYS.forEachIndexed { index, ms ->
+                        SegmentedButton(
+                            selected = state.soundDelay == ms,
+                            onClick = { touch.tap(); actions.setting("soundDelay", ms) },
+                            shape = SegmentedButtonDefaults.itemShape(index = index, count = SOUND_DELAYS.size)
+                        ) {
+                            Text("$ms", maxLines = 1)
+                        }
+                    }
+                }
+                Text(
+                    "Milliseconds of sound kept ready before the speakers of this device. Less: the sound follows the " +
+                        "picture more closely, but a busy Wi-Fi makes gaps. From the next time you watch.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
     }
 }
 
+/** The two ways of pairing with one more device. */
 @Composable
-private fun MachineCard(
-    machine: Machine,
+private fun PairWays(state: HomeState, actions: HomeActions) {
+    val touch = rememberAppHaptics()
+    Panel {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Overline("Pair with a device", Modifier.padding(start = 4.dp))
+            Text(
+                "On the other device: start sharing, then Show a code or Show a PIN.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                BigButton(
+                    text = "With a code",
+                    icon = Icons.Rounded.QrCode,
+                    container = MaterialTheme.colorScheme.secondaryContainer,
+                    content = MaterialTheme.colorScheme.onSecondaryContainer,
+                    enabled = state.protocolReady && state.clientPairing == null,
+                    onClick = { touch.confirm(); actions.pairWay(PairWay.Code) },
+                    modifier = Modifier.weight(1f)
+                )
+                BigButton(
+                    text = "With a PIN",
+                    icon = Icons.Rounded.Pin,
+                    container = MaterialTheme.colorScheme.secondaryContainer,
+                    content = MaterialTheme.colorScheme.onSecondaryContainer,
+                    enabled = state.protocolReady && state.clientPairing == null,
+                    onClick = { touch.confirm(); actions.pairWay(PairWay.Pin) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            state.protocolError?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 4.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun PairCard(
+    pair: WfssPair,
     live: Boolean,
+    busy: Boolean,
+    enabled: Boolean,
     index: Int,
-    onLink: () -> Unit,
-    onForget: () -> Unit
+    onWatch: () -> Unit
 ) {
     // Cards come in one after the other, from below.
     val entrance = remember { Animatable(0f) }
     val arrive = Motion.defaultSpatial<Float>()
-    LaunchedEffect(machine.address) {
+    LaunchedEffect(pair.id) {
         delay(40L * index.coerceAtMost(8))
         entrance.animateTo(1f, arrive)
     }
-
+    val blocked = pair.suspect || pair.blockedAsWatcher
     val touch = remember { MutableInteractionSource() }
     val pressed by touch.collectIsPressedAsState()
     val feel = rememberAppHaptics()
@@ -192,14 +295,19 @@ private fun MachineCard(
     val squeeze by rememberPressScale(touch, 0.96f)
     val corner by animateFloatAsState(if (pressed) 40f else 28f, Motion.fastSpatial(), label = "corner")
     val back by animateColorAsState(
-        if (live) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+        when {
+            blocked -> MaterialTheme.colorScheme.errorContainer
+            live -> MaterialTheme.colorScheme.secondaryContainer
+            else -> MaterialTheme.colorScheme.surfaceContainer
+        },
         Motion.defaultEffects(),
-        label = "machineBack"
+        label = "pairBack"
     )
     val nudge by animateFloatAsState(if (pressed) 6f else 0f, Motion.fastSpatial(), label = "nudge")
 
     Surface(
-        onClick = { feel.confirm(); onLink() },
+        onClick = { feel.confirm(); onWatch() },
+        enabled = enabled && !blocked && !busy,
         interactionSource = touch,
         shape = RoundedCornerShape(corner.dp),
         color = back,
@@ -216,7 +324,7 @@ private fun MachineCard(
             modifier = Modifier.padding(start = 18.dp, top = 16.dp, bottom = 16.dp, end = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Badge(machine, live)
+            Badge(pair, live)
 
             Column(
                 modifier = Modifier
@@ -224,41 +332,29 @@ private fun MachineCard(
                     .padding(start = 16.dp)
             ) {
                 Text(
-                    text = if (machine.name == machine.host) "PC" else machine.name,
+                    text = pair.name.ifEmpty { "(no name)" },
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = machine.address,
+                    text = "code ${pair.code}",
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (machine.paired) {
+                if (blocked) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
-                        Icon(
-                            Icons.Rounded.VerifiedUser,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            " paired",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.tertiary
-                        )
+                        Icon(Icons.Rounded.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(14.dp))
+                        Text(" ALARM: remove it and pair again", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
                     }
+                } else if (pair.guest) {
+                    Text("guest, for one session", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
                 }
             }
 
-            if (machine.remembered) {
-                IconButton(onClick = { feel.reject(); onForget() }) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Forget ${machine.address}")
-                }
-            }
             Icon(
                 Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = null,
+                contentDescription = "Watch",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.graphicsLayer { translationX = nudge }
             )
@@ -267,8 +363,8 @@ private fun MachineCard(
 }
 
 @Composable
-private fun Badge(machine: Machine, live: Boolean) {
-    val shape = remember(machine.address) { signatureShape(machine.address) }
+private fun Badge(pair: WfssPair, live: Boolean) {
+    val shape = remember(pair.code) { signatureShape(pair.code) }
     val glow by animateFloatAsState(if (live) 1f else 0f, Motion.slowSpatial(), label = "glow")
     val back by animateColorAsState(
         if (live) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primaryContainer,
@@ -283,7 +379,7 @@ private fun Badge(machine: Machine, live: Boolean) {
         contentAlignment = Alignment.Center
     ) {
         Text(
-            text = machine.name.take(1).uppercase(),
+            text = pair.name.ifEmpty { pair.code }.take(1).uppercase(),
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
             color = if (live) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onPrimaryContainer,
@@ -297,13 +393,13 @@ private fun Nothing() {
     Panel {
         Column(modifier = Modifier.padding(24.dp)) {
             Text(
-                text = "Nothing found yet",
+                text = "No paired device yet",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold
             )
             Text(
-                text = "Open WiFi Screen Streaming on the computer and press Start. " +
-                    "It will announce itself here.",
+                text = "Pair once with the computer or the other device, with a code or a PIN: " +
+                    "after that it is found on this network by itself.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 8.dp)

@@ -86,10 +86,26 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.AdsClick
+import androidx.compose.material.icons.rounded.PanTool
+import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.UnfoldMore
+import androidx.compose.material.icons.rounded.Waves
+import androidx.compose.material.icons.rounded.ZoomIn
+import androidx.compose.material.icons.rounded.Gesture
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import com.cuscus.wifiscreenstreaming.input.PadSettings
+import com.cuscus.wifiscreenstreaming.input.PointerMode
+import com.cuscus.wifiscreenstreaming.input.Pinch
+import com.cuscus.wifiscreenstreaming.input.Gestures
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -106,9 +122,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.cuscus.wifiscreenstreaming.core.WfssProfile
+import com.cuscus.wifiscreenstreaming.core.WfssPair
 
 /*
  * Module: ui/settings (Android)
@@ -255,28 +272,25 @@ fun SettingsScreen(state: HomeState, actions: HomeActions) {
                     SwitchRow(
                         icon = Icons.Rounded.GraphicEq,
                         title = "Play the sound",
-                        detail = "WFAS, on the local network only. It is not encrypted by its protocol.",
+                        detail = "Opus, encrypted and authenticated like the picture (WFSS).",
                         checked = state.sound,
                         onChange = { actions.setting("sound", it) },
                         place = Place.First
                     )
-                    ChoiceRow(
-                        icon = Icons.Rounded.Speed,
-                        title = "When the network is tight",
-                        detail = "What matters most. The other device may keep its own choice.",
-                        options = listOf(Option("", "Its choice", detail = "Whatever the transmitter is set to.")) + profileOptions().map { it.copy(detail = it.detail?.replaceFirstChar { c -> c.uppercase() }) },
-                        selected = state.rxProfile,
-                        onChange = { actions.setting("rxProfile", it) },
-                        place = Place.Middle
-                    )
                     SwitchRow(
                         icon = Icons.Rounded.Insights,
                         title = "Show the numbers",
-                        detail = "Frame rate, delay and loss, over the video. Useful when something feels off, noise the rest of the time.",
+                        detail = "Delay and loss, over the video. Useful when something feels off, noise the rest of the time.",
                         checked = state.debug,
                         onChange = actions.debug,
                         place = Place.Last
                     )
+                }
+            }
+
+            item(key = "trackpad") {
+                Section(Icons.Rounded.TouchApp, "Trackpad", Hue.Teal) {
+                    TrackpadSettings(state, actions)
                 }
             }
 
@@ -302,68 +316,21 @@ fun SettingsScreen(state: HomeState, actions: HomeActions) {
                             }
                         }
                     }
-                    ChoiceRow(
-                        icon = Icons.Rounded.People,
-                        title = "Devices that never paired",
-                        detail = "Paired devices can always watch. Nobody can control this device.",
-                        options = watchOptions(),
-                        selected = state.txWatch,
-                        enabled = !locked,
-                        onChange = { actions.setting("txWatch", it) },
-                        place = Place.First
-                    )
-                    ChoiceRow(
-                        icon = Icons.Rounded.Tune,
-                        title = "Profile",
-                        detail = WfssProfile.named(state.txProfile).hint.replaceFirstChar { it.uppercase() } + ".",
-                        options = profileOptions().map { it.copy(detail = null) },
-                        selected = state.txProfile,
-                        enabled = !locked,
-                        segmented = true,
-                        onChange = { actions.setting("txProfile", it) },
-                        place = Place.Middle
-                    )
                     SwitchRow(
                         icon = Icons.Rounded.GraphicEq,
                         title = "Send the sound",
-                        detail = "What this device plays, while somebody watches (Android 10 and later). Not encrypted, by WFAS.",
+                        detail = "What this device plays, while somebody watches (Android 10 and later). Encrypted like the picture.",
                         checked = state.txSound,
                         enabled = !locked && Build.VERSION.SDK_INT >= 29,
                         onChange = { actions.setting("txSound", it) },
-                        place = Place.Middle
-                    )
-                    SwitchRow(
-                        icon = Icons.Rounded.Speaker,
-                        title = "Sound for every WiFi Audio Streaming client",
-                        detail = "Off: only the device watching gets the sound. On: any WFAS client of the network can listen.",
-                        checked = state.txSoundOpen,
-                        enabled = !locked && state.txSound,
-                        onChange = { actions.setting("txSoundOpen", it) },
-                        place = Place.Middle
-                    )
-                    SwitchRow(
-                        icon = Icons.Rounded.HighQuality,
-                        title = "H.265",
-                        detail = "Less bandwidth for the same picture, where both devices have it.",
-                        checked = state.txHevc,
-                        enabled = !locked,
-                        onChange = { actions.setting("txHevc", it) },
-                        place = Place.Last
+                        place = Place.Single
                     )
                 }
             }
 
-            item(key = "sound") {
-                Section(Icons.Rounded.Equalizer, "Sound, both ways", Hue.Amber) {
-                    SwitchRow(
-                        icon = Icons.Rounded.Compress,
-                        title = "Compressed sound",
-                        detail = "Opus between two WiFi Screen Streaming apps that agree on it, watching or sharing. Off: always plain PCM.",
-                        checked = !state.neverCompress,
-                        enabled = !locked,
-                        onChange = { actions.setting("neverCompress", !it) },
-                        place = Place.Single
-                    )
+            item(key = "pairs") {
+                Section(Icons.Rounded.People, "Paired devices", Hue.Violet) {
+                    Pairs(state, actions)
                 }
             }
 
@@ -423,6 +390,162 @@ private fun Section(icon: ImageVector, title: String, hue: Hue, rows: @Composabl
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
         }
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) { rows() }
+    }
+}
+
+/**
+ * How the stage feels while this device controls another one: folded
+ * under one line, as most people never need to change it.
+ */
+@Composable
+private fun TrackpadSettings(state: HomeState, actions: HomeActions) {
+    val touch = rememberAppHaptics()
+    var shown by remember { mutableStateOf(false) }
+    val pad = state.pad
+    val set: (PadSettings) -> Unit = { actions.setting("pad", it) }
+    Surface(
+        onClick = {
+            touch.tap()
+            shown = !shown
+        },
+        shape = (if (shown) Place.First else Place.Single).shape(),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("How the screen feels while you control", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    (if (pad.startMode == PointerMode.TRACKPAD) "Touchpad" else "Direct touch") +
+                        ", tap to click " + (if (pad.tapToClick) "on" else "off") +
+                        ", " + (if (pad.naturalScroll) "natural" else "classic") + " scrolling",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Icon(
+                if (shown) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = if (shown) "Fold" else "Unfold",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+    AnimatedVisibility(
+        visible = shown,
+        enter = expandVertically(Motion.defaultSpatial()) + fadeIn(),
+        exit = shrinkVertically(Motion.defaultSpatial()) + fadeOut()
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            ChoiceRow(
+                icon = Icons.Rounded.TouchApp,
+                title = "Start as",
+                detail = "The bar switches between the two at any time.",
+                options = listOf(
+                    Option(PointerMode.TRACKPAD, "Touchpad"),
+                    Option(PointerMode.ABSOLUTE, "Direct touch")
+                ),
+                selected = pad.startMode,
+                onChange = { set(pad.copy(startMode = it)) },
+                place = Place.Middle,
+                segmented = true
+            )
+            ChoiceRow(
+                icon = Icons.Rounded.Speed,
+                title = "Pointer speed",
+                detail = "How far the pointer goes for the same movement of the finger.",
+                options = PadSettings.SENSITIVITIES.zip(listOf("Slow", "Normal", "Fast", "Faster")) { v, l -> Option(v, l) },
+                selected = pad.sensitivity,
+                onChange = { set(pad.copy(sensitivity = it)) },
+                place = Place.Middle,
+                segmented = true
+            )
+            SwitchRow(
+                icon = Icons.Rounded.Bolt,
+                title = "Acceleration",
+                detail = "Slow movements are precise, fast ones cross the screen.",
+                checked = pad.acceleration,
+                onChange = { set(pad.copy(acceleration = it)) },
+                place = Place.Middle
+            )
+            SwitchRow(
+                icon = Icons.Rounded.AdsClick,
+                title = "Tap to click",
+                detail = "One finger: left click. Two: right click. Three: middle click.",
+                checked = pad.tapToClick,
+                onChange = { set(pad.copy(tapToClick = it)) },
+                place = Place.Middle
+            )
+            SwitchRow(
+                icon = Icons.Rounded.PanTool,
+                title = "Tap and drag",
+                detail = "Tap, then touch again and move: a drag. A click waits a moment for the second touch.",
+                checked = pad.tapDrag,
+                onChange = { set(pad.copy(tapDrag = it)) },
+                place = Place.Middle
+            )
+            SwitchRow(
+                icon = Icons.Rounded.Lock,
+                title = "Drag lock",
+                detail = "During a drag the finger may lift and come back within 0.7 s.",
+                checked = pad.dragLock,
+                onChange = { set(pad.copy(dragLock = it)) },
+                place = Place.Middle
+            )
+            SwitchRow(
+                icon = Icons.Rounded.SwapVert,
+                title = "Natural scrolling",
+                detail = "The content follows the fingers, as on a phone.",
+                checked = pad.naturalScroll,
+                onChange = { set(pad.copy(naturalScroll = it)) },
+                place = Place.Middle
+            )
+            ChoiceRow(
+                icon = Icons.Rounded.UnfoldMore,
+                title = "Scrolling speed",
+                detail = "Two fingers, up and down or sideways.",
+                options = PadSettings.SCROLL_SPEEDS.zip(listOf("Slow", "Normal", "Fast", "Faster")) { v, l -> Option(v, l) },
+                selected = pad.scrollSpeed,
+                onChange = { set(pad.copy(scrollSpeed = it)) },
+                place = Place.Middle,
+                segmented = true
+            )
+            SwitchRow(
+                icon = Icons.Rounded.Waves,
+                title = "Inertia",
+                detail = "A flick keeps scrolling and slows down; a touch stops it.",
+                checked = pad.inertia,
+                onChange = { set(pad.copy(inertia = it)) },
+                place = Place.Middle
+            )
+            ChoiceRow(
+                icon = Icons.Rounded.ZoomIn,
+                title = "Two fingers apart",
+                detail = "Zoom the picture on this phone, or Ctrl and the wheel on the other device.",
+                options = listOf(
+                    Option(Pinch.LOCAL_ZOOM, "Zoom here"),
+                    Option(Pinch.REMOTE_ZOOM, "Zoom there")
+                ),
+                selected = pad.pinch,
+                onChange = { set(pad.copy(pinch = it)) },
+                place = Place.Middle,
+                segmented = true
+            )
+            ChoiceRow(
+                icon = Icons.Rounded.Gesture,
+                title = "Three and four fingers",
+                detail = "Three fingers sideways switch windows; up and down, and four fingers, follow the desktop.",
+                options = listOf(
+                    Option(Gestures.OFF, "Off", detail = "A tap of three fingers is still the middle click."),
+                    Option(Gestures.WINDOWS, "Windows", detail = "Task view, show the desktop, desktops with Ctrl+Win+arrows."),
+                    Option(Gestures.GNOME, "GNOME", detail = "Overview, workspaces with Super+Page Up and Page Down."),
+                    Option(Gestures.KDE, "KDE Plasma", detail = "Overview, show the desktop, desktops with Ctrl+Meta+arrows."),
+                    Option(Gestures.DRAG, "Three-finger drag", detail = "Three fingers drag with the left button held, as on a Mac.")
+                ),
+                selected = pad.gestures,
+                onChange = { set(pad.copy(gestures = it)) },
+                place = Place.Last
+            )
+        }
     }
 }
 
@@ -544,7 +667,7 @@ private fun NameRow(value: String, enabled: Boolean, onChange: (String) -> Unit)
             InfoRow(
                 Icons.Rounded.Badge,
                 "Name shown to other devices",
-                "Empty: the model of this device. The name travels on the local network when you share or watch.",
+                "Empty: the model of this device. It is declared to the other device when pairing (at most 32 bytes); each side then names the pair as it likes.",
                 container = MaterialTheme.colorScheme.surfaceContainerHighest,
                 content = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -571,7 +694,7 @@ private fun Promise() {
     Surface(shape = Place.First.shape(), color = tone.container, contentColor = tone.onContainer, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             InfoRow(Icons.Rounded.Lan, "Local network only", "Never the Internet. No name is ever looked up.", container = tone.accent, content = tone.container)
-            InfoRow(Icons.Rounded.Block, "No log", "Nothing about what you watch or share is written anywhere.", container = tone.accent, content = tone.container)
+            InfoRow(Icons.Rounded.Block, "No log", "Nothing about what you watch or share is written anywhere. On disk only the pairs and their settings, encrypted.", container = tone.accent, content = tone.container)
             InfoRow(Icons.Rounded.Memory, "Memory only", "Screen, sound and input pass through memory and are gone when a session ends.", container = tone.accent, content = tone.container)
         }
     }
@@ -583,7 +706,7 @@ private fun Stored(state: HomeState) {
     Surface(shape = Place.Middle.shape(), color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Overline("Stored on this device")
-            for ((what, present) in state.stored) {
+            for ((path, what, present) in state.stored) {
                 Row(verticalAlignment = Alignment.Top) {
                     Icon(
                         if (present) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
@@ -592,7 +715,10 @@ private fun Stored(state: HomeState) {
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(10.dp))
-                    Text(what, style = MaterialTheme.typography.bodySmall)
+                    Column {
+                        Text(what.replaceFirstChar { it.uppercase() } + ".", style = MaterialTheme.typography.bodySmall)
+                        Text(path, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
             Row(verticalAlignment = Alignment.Top) {
@@ -629,7 +755,7 @@ private fun EraseRow(onErase: () -> Unit) {
             InfoRow(
                 Icons.Rounded.DeleteForever,
                 "Erase everything",
-                "The key of this device, every paired device and the settings.",
+                "The archive of WFSS (every paired device), its key and the settings.",
                 container = scheme.error,
                 content = scheme.onError,
                 end = {
@@ -718,3 +844,118 @@ private fun versionOf(context: Context): String = runCatching {
     }
     info.versionName ?: "?"
 }.getOrDefault("?")
+
+/** The pairs of WFAS v3: their names here, their codes, what each may do, and a way to remove them. */
+@Composable
+private fun Pairs(state: HomeState, actions: HomeActions) {
+    if (state.pairs.isEmpty()) {
+        Surface(shape = Place.Single.shape(), color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                "No paired device yet. Pair from Receive (type a code or a PIN) or from Send (show one).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(16.dp)
+            )
+        }
+        return
+    }
+    state.pairs.forEachIndexed { index, pair ->
+        PairRow(pair, place(index, state.pairs.size), actions)
+    }
+}
+
+@Composable
+private fun PairRow(pair: WfssPair, place: Place, actions: HomeActions) {
+    var open by remember { mutableStateOf(false) }
+    var name by remember(pair.id, pair.name) { mutableStateOf(pair.name) }
+    var always by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf(false) }
+    val touch = rememberAppHaptics()
+    val scheme = MaterialTheme.colorScheme
+    val blocked = pair.suspect || pair.blockedAsWatcher || pair.blockedAsSharer
+    Surface(
+        onClick = { touch.tap(); open = !open },
+        shape = place.shape(),
+        color = if (blocked) scheme.errorContainer else scheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            InfoRow(
+                Icons.Rounded.Badge,
+                pair.name.ifEmpty { "(no name)" },
+                "code of the pair ${pair.code}" + (if (blocked) "  ALARM: remove it and pair again" else ""),
+                container = scheme.surfaceContainerHighest,
+                content = scheme.onSurfaceVariant
+            )
+            AnimatedVisibility(
+                visible = open,
+                enter = expandVertically(Motion.defaultSpatial()) + fadeIn(),
+                exit = shrinkVertically(Motion.defaultSpatial()) + fadeOut()
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it.take(64) },
+                        singleLine = true,
+                        label = { Text("Name on this device") },
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    TextButton(
+                        onClick = { touch.confirm(); actions.rename(pair, name) },
+                        enabled = name.isNotBlank() && name != pair.name
+                    ) { Text("Rename") }
+                    Text("May watch this screen", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    SegmentedChoice(
+                        options = listOf(Option(0, "Never"), Option(1, "Ask"), Option(2, "Always")),
+                        selected = pair.screen,
+                        onChange = { v -> if (v == 2) always = true else actions.screenPermission(pair, v) }
+                    )
+                    Text(
+                        "Control: never. This device grants no control to anybody.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant
+                    )
+                    TextButton(onClick = { touch.reject(); removing = true }) {
+                        Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Remove this pair")
+                    }
+                }
+            }
+        }
+    }
+    if (always) {
+        AskDialog(
+            status = Statuses.SendAsked,
+            title = "Watch without asking?",
+            detail = "${pair.name.ifEmpty { "This device" }} will be able to watch without asking you, as long as that device is in the right hands. " +
+                "You will always see the indicator of the app.",
+            onDismiss = { always = false }
+        ) {
+            AnswerRow(
+                key = "always-${pair.id}",
+                no = "Cancel",
+                yes = "Always",
+                onNo = { touch.tap(); always = false },
+                onYes = { touch.confirm(); always = false; actions.screenPermission(pair, 2) }
+            )
+        }
+    }
+    if (removing) {
+        AskDialog(
+            status = Statuses.Ended,
+            title = "Remove this pair?",
+            detail = "${pair.name.ifEmpty { "The device" }} will no longer be able to watch this device, nor this device it. To use it again you will pair again.",
+            onDismiss = { removing = false }
+        ) {
+            AnswerRow(
+                key = "remove-${pair.id}",
+                no = "Keep it",
+                yes = "Remove",
+                onNo = { touch.tap(); removing = false },
+                onYes = { touch.failure(); removing = false; actions.remove(pair) }
+            )
+        }
+    }
+}

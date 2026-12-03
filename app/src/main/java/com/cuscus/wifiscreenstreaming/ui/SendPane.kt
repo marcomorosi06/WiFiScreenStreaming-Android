@@ -66,6 +66,7 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.StopCircle
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
@@ -97,37 +98,30 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import com.cuscus.wifiscreenstreaming.PairRequest
-import com.cuscus.wifiscreenstreaming.WatchRequest
-import com.cuscus.wifiscreenstreaming.core.WfssProfile
+import androidx.compose.material.icons.rounded.Pin
+import androidx.compose.material.icons.rounded.QrCode
+import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.PersonRemove
+import androidx.compose.material3.IconButton
+import com.cuscus.wifiscreenstreaming.core.WfssViewer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /*
  * Module: ui/send (Android)
  *
- * The sending half of the home screen: sharing this device's screen.
- *  - Before: what will happen, who may watch, sound and codec, one large
- *    button. Android's own dialog asks what to share; nothing is captured
- *    until a device connects.
- *  - During: who is watching and whether it is paired, what is being sent,
- *    where to connect from, the pairing (a PIN shown once, then a code to
- *    compare), and a clear way to stop.
- *  - The two questions sharing may ask (a device that never paired wants
- *    to watch; a device that typed the PIN wants to be remembered). Each says
- *    who asks and what a yes allows, puts No first, and takes no yes in its
- *    first moment on screen.
+ * The sending half of the home screen: sharing this device's screen as T
+ * of WFSS.
+ *  - Before: what will happen, the sound, one large button. Android's own
+ *    dialog asks what to share; nothing is captured until a paired device
+ *    watches.
+ *  - During: who is watching (by the names given to the pairs here) and a
+ *    way to remove each one, what is being sent, the pairing window of
+ *    WFAS v3 (a code or a PIN), the requests that are paused, and a clear
+ *    way to stop.
+ * The questions of the host (QuestionDialog) are drawn over every screen
+ * by the activity.
  */
-
-/** The value of "who may watch", with its meaning, shared with the settings. */
-fun watchOptions(): List<Option<String>> = listOf(
-    Option("paired", "Paired devices only", Icons.Rounded.Lock, "Nobody else can watch, ever."),
-    Option("ask", "Ask me", Icons.Rounded.HowToReg, "Others after you say yes here, one at a time, never while a PIN is on screen."),
-    Option("open", "Anyone on this network", Icons.Rounded.Public, "Without asking. Not recommended.", risky = true)
-)
-
-/** The three profiles, shared with the settings. */
-fun profileOptions(): List<Option<String>> = WfssProfile.entries.map { Option(it.key, it.label, detail = it.hint) }
 
 @Composable
 fun SendPane(state: HomeState, actions: HomeActions) {
@@ -157,19 +151,43 @@ private fun SendIntro(state: HomeState, actions: HomeActions) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Overline("What happens")
                 Step(1, Icons.Rounded.Cast, "Android asks what to share", "The whole screen or a single app, in its own dialog.")
-                Step(2, Icons.Rounded.VisibilityOff, "Nothing is captured yet", "Only once a device connects, and only while it watches.")
-                Step(3, Icons.Rounded.Notifications, "A notification stays up", "The whole time, with a button to stop.")
+                Step(2, Icons.Rounded.Lock, "Only paired devices can watch", "Each one as you decided for it: never, ask every time, or always.")
+                Step(3, Icons.Rounded.VisibilityOff, "Nothing is captured yet", "Only while a device watches.")
+                Step(4, Icons.Rounded.Notifications, "A notification stays up", "The whole time, with a button to stop.")
             }
         }
 
         Panel {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Overline("Who may watch")
-                ChoiceList(
-                    options = watchOptions(),
-                    selected = state.txWatch,
-                    onChange = { actions.setting("txWatch", it) }
+                Overline("What to send")
+                val canSound = Build.VERSION.SDK_INT >= 29
+                ToggleTile(
+                    icon = Icons.Rounded.GraphicEq,
+                    title = "Sound",
+                    detail = when {
+                        !canSound -> "Needs Android 10"
+                        state.txSound -> "What this device plays, encrypted like the picture"
+                        else -> "Picture only"
+                    },
+                    checked = state.txSound && canSound,
+                    enabled = canSound,
+                    onChange = { actions.setting("txSound", it) },
+                    modifier = Modifier.fillMaxWidth()
                 )
+                AnimatedVisibility(
+                    visible = state.txSound && canSound,
+                    enter = expandVertically(Motion.defaultSpatial()) + fadeIn(),
+                    exit = shrinkVertically(Motion.defaultSpatial()) + fadeOut()
+                ) {
+                    ToggleTile(
+                        icon = Icons.AutoMirrored.Rounded.VolumeOff,
+                        title = "Silence this device",
+                        detail = if (state.muteWhileSending) "Its speakers stay silent while the sound is sent" else "It plays the sound too",
+                        checked = state.muteWhileSending,
+                        onChange = { actions.setting("muteWhileSending", it) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 Text(
                     "Nobody can control this device: watching only.",
                     style = MaterialTheme.typography.bodySmall,
@@ -179,59 +197,12 @@ private fun SendIntro(state: HomeState, actions: HomeActions) {
             }
         }
 
-        Panel {
-            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Overline("What to send")
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    val canSound = Build.VERSION.SDK_INT >= 29
-                    ToggleTile(
-                        icon = Icons.Rounded.GraphicEq,
-                        title = "Sound",
-                        detail = when {
-                            !canSound -> "Needs Android 10"
-                            state.txSound -> "What this device plays. Not encrypted by WFAS."
-                            else -> "Picture only"
-                        },
-                        checked = state.txSound && canSound,
-                        enabled = canSound,
-                        onChange = { actions.setting("txSound", it) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    ToggleTile(
-                        icon = Icons.Rounded.HighQuality,
-                        title = "H.265",
-                        detail = if (state.txHevc) "Less bandwidth, where both devices have it" else "H.264, works everywhere",
-                        checked = state.txHevc,
-                        onChange = { actions.setting("txHevc", it) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Text("When the network is tight", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
-                SegmentedChoice(
-                    options = profileOptions().map { it.copy(detail = null) },
-                    selected = state.txProfile,
-                    onChange = { actions.setting("txProfile", it) }
-                )
-                AnimatedContent(
-                    targetState = WfssProfile.named(state.txProfile).hint,
-                    transitionSpec = { fadeIn(Motion.defaultEffects()) togetherWith fadeOut(Motion.fastEffects()) using SizeTransform(clip = false) },
-                    label = "profileHint"
-                ) { hint ->
-                    Text(
-                        hint.replaceFirstChar { it.uppercase() } + ".",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 4.dp)
-                    )
-                }
-            }
-        }
-
         Note(state.castNote)
 
         BigButton(
             text = "Start sharing",
             icon = Icons.Rounded.Cast,
+            enabled = state.protocolError == null,
             onClick = {
                 touch.confirm()
                 actions.share()
@@ -308,15 +279,13 @@ private fun Note(text: String) {
 // While sharing
 // ----------------------------------------------------------------------
 
-private enum class PairStage { None, Pin, Code }
-
 private const val WAVE_MS = 1500
 
 @Composable
 private fun SendLive(state: HomeState, actions: HomeActions) {
     val touch = rememberAppHaptics()
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        ViewerCard(state)
+        ViewerCard(state, actions)
 
         // The last numbers stay while the grid folds away.
         var shown by remember { mutableStateOf<CastStats?>(null) }
@@ -329,9 +298,11 @@ private fun SendLive(state: HomeState, actions: HomeActions) {
             shown?.let { StatsGrid(it) }
         }
 
-        ConnectCard(state)
+        PausedCard(state, actions)
 
         PairingCard(state, actions)
+
+        NetworkCard(state)
 
         Note(state.castNote)
 
@@ -350,65 +321,76 @@ private fun SendLive(state: HomeState, actions: HomeActions) {
 
 /** Who is watching, with rings that spread out from the middle while somebody is. */
 @Composable
-private fun ViewerCard(state: HomeState) {
-    val viewer = state.castViewer
-    val tone = toneOf(if (viewer != null) Hue.Green else Hue.Teal)
+private fun ViewerCard(state: HomeState, actions: HomeActions) {
+    val watching = state.admitted
+    val tone = toneOf(if (watching.isNotEmpty()) Hue.Green else Hue.Teal)
     val rise = Motion.defaultSpatial<IntOffset>()
     Panel(color = tone.container) {
-        Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
-            Beacon(tone, active = viewer != null)
-            Column(
-                Modifier
-                    .weight(1f)
-                    .padding(start = 16.dp)
-            ) {
-                AnimatedContent(
-                    targetState = viewer,
-                    transitionSpec = {
-                        (slideInVertically(rise) { it / 2 } + fadeIn()) togetherWith
-                            (slideOutVertically(rise) { -it / 2 } + fadeOut()) using SizeTransform(clip = false)
-                    },
-                    label = "viewer"
-                ) { name ->
-                    Column {
-                        Text(
-                            name ?: "Nobody is watching",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = tone.onContainer
-                        )
-                        Text(
-                            if (name == null) {
-                                "Nothing is captured until a device connects."
-                            } else {
-                                "Watching this screen. It cannot control anything."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = tone.onContainer.copy(alpha = 0.8f)
-                        )
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Beacon(tone, active = watching.isNotEmpty())
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .padding(start = 16.dp)
+                ) {
+                    AnimatedContent(
+                        targetState = watching.size,
+                        transitionSpec = {
+                            (slideInVertically(rise) { it / 2 } + fadeIn()) togetherWith
+                                (slideOutVertically(rise) { -it / 2 } + fadeOut()) using SizeTransform(clip = false)
+                        },
+                        label = "viewer"
+                    ) { count ->
+                        Column {
+                            Text(
+                                when (count) {
+                                    0 -> "Nobody is watching"
+                                    1 -> "One device is watching"
+                                    else -> "$count devices are watching"
+                                },
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tone.onContainer
+                            )
+                            Text(
+                                if (count == 0) "Nothing is captured until a paired device watches." else "Encrypted. They can watch, nothing else.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tone.onContainer.copy(alpha = 0.8f)
+                            )
+                        }
                     }
                 }
-                AnimatedVisibility(visible = viewer != null) {
-                    TrustChip(state.castViewerVerified)
-                }
             }
+            for (v in state.viewers) ViewerRow(v, tone) { actions.kick(it) }
         }
     }
 }
 
 @Composable
-private fun TrustChip(verified: Boolean) {
-    val scheme = MaterialTheme.colorScheme
-    Surface(
-        shape = CircleShape,
-        color = if (verified) scheme.tertiaryContainer else scheme.errorContainer,
-        contentColor = if (verified) scheme.onTertiaryContainer else scheme.onErrorContainer,
-        modifier = Modifier.padding(top = 8.dp)
-    ) {
-        Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(if (verified) Icons.Rounded.VerifiedUser else Icons.Rounded.GppMaybe, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(if (verified) "Paired, verified" else "Not paired", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+private fun ViewerRow(v: WfssViewer, tone: Tone, onKick: (WfssViewer) -> Unit) {
+    val touch = rememberAppHaptics()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                v.name.ifEmpty { "(no name)" } + if (v.guest) "  (guest, declared, not verified)" else "",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = tone.onContainer
+            )
+            Text(
+                listOfNotNull(
+                    if (v.admitted) "watching" else "asking",
+                    if (v.audio) "with sound" else null,
+                    v.address.ifEmpty { null }
+                ).joinToString("  "),
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                color = tone.onContainer.copy(alpha = 0.8f)
+            )
+        }
+        IconButton(onClick = { touch.reject(); onKick(v) }) {
+            Icon(Icons.Rounded.PersonRemove, contentDescription = "Remove ${v.name}", tint = tone.onContainer)
         }
     }
 }
@@ -464,29 +446,10 @@ private fun Beacon(tone: Tone, active: Boolean) {
 /** What is being sent, one tile per number; numbers roll when they change. */
 @Composable
 private fun StatsGrid(stats: CastStats) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatTile(Icons.Rounded.AspectRatio, "${stats.width}x${stats.height}", "picture", Modifier.weight(1.4f))
-            StatTile(Icons.Rounded.Speed, "${stats.fps}", "fps", Modifier.weight(1f))
-            StatTile(Icons.Rounded.Movie, stats.codec, "codec", Modifier.weight(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatTile(Icons.Rounded.NetworkCheck, "%.1f".format(stats.mbps), "Mbps", Modifier.weight(1f))
-            StatTile(Icons.Rounded.Timer, "${stats.rttMs}", "ms round trip", Modifier.weight(1f))
-        }
-        AnimatedVisibility(visible = stats.starved) {
-            Panel(color = MaterialTheme.colorScheme.errorContainer, corner = 18.dp) {
-                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "The network is too slow for this picture: it is being lowered.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer
-                    )
-                }
-            }
-        }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        StatTile(Icons.Rounded.AspectRatio, "${stats.width}x${stats.height}", "picture", Modifier.weight(1.4f))
+        StatTile(Icons.Rounded.Speed, "${stats.fps}", "fps", Modifier.weight(1f))
+        StatTile(Icons.Rounded.NetworkCheck, "%.1f".format(stats.mbps), "Mbps", Modifier.weight(1f))
     }
 }
 
@@ -512,56 +475,67 @@ private fun StatTile(icon: ImageVector, value: String, label: String, modifier: 
     }
 }
 
-/** Where the other device connects to. */
+/** The requests of a pair that are paused after several noes (section 40.1), with the way to accept them again. */
 @Composable
-private fun ConnectCard(state: HomeState) {
+private fun PausedCard(state: HomeState, actions: HomeActions) {
+    val now = System.currentTimeMillis()
+    val list = state.paused.filterValues { it > now }
+    if (list.isEmpty()) return
+    val touch = rememberAppHaptics()
+    Panel(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Overline("Paused requests")
+            for ((pair, until) in list) {
+                val name = state.pairs.firstOrNull { it.id == pair }?.name?.ifEmpty { null } ?: "a device"
+                val minutes = ((until - now) / 60_000L) + 1
+                Text(
+                    "The requests of $name are paused for about $minutes min.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                TextButton(onClick = { touch.confirm(); actions.reaccept(pair) }) {
+                    Icon(Icons.Rounded.Replay, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("accept the requests of $name again")
+                }
+            }
+        }
+    }
+}
+
+/** Whether this device is on a local network, where the paired devices find it. */
+@Composable
+private fun NetworkCard(state: HomeState) {
     Panel {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Overline("Connect from the other device")
+            Overline("On this network")
             if (state.castAddresses.isEmpty()) {
-                InfoRow(Icons.Rounded.WifiOff, "No local network right now", "Join a WiFi network, or turn on USB tethering.")
+                InfoRow(Icons.Rounded.WifiOff, "No local network right now", "Join a WiFi network, or turn on the hotspot or USB tethering.")
             } else {
-                state.castAddresses.forEach { address ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        ShapeIcon(Icons.Rounded.Lan, MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer, size = 36.dp, iconSize = 18.dp)
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            "$address:${state.castPort}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-                Text(
-                    "Or let it find this device by itself: it is announced on the local network while sharing.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                InfoRow(
+                    Icons.Rounded.Lan,
+                    state.castAddresses.joinToString("  "),
+                    "A paired device finds this one by itself, with probes only the two of them can make: nothing is announced."
                 )
             }
         }
     }
 }
 
-/** Pairing, in three steps that replace each other: offer, PIN, code to compare. */
+/** Pairing: the offer (a code or a PIN), then the window while it is open. */
 @Composable
 private fun PairingCard(state: HomeState, actions: HomeActions) {
     val touch = rememberAppHaptics()
-    val stage = when {
-        state.castSas != null -> PairStage.Code
-        state.castPin != null -> PairStage.Pin
-        else -> PairStage.None
-    }
+    val window = state.window
     val violet = toneOf(Hue.Violet)
     val pop = Motion.defaultSpatial<Float>()
     val back by animateColorAsState(
-        if (stage == PairStage.None) MaterialTheme.colorScheme.surfaceContainerLow else violet.container,
+        if (window == null) MaterialTheme.colorScheme.surfaceContainerLow else violet.container,
         Motion.defaultEffects(),
         label = "pairBack"
     )
     Panel(color = back) {
         AnimatedContent(
-            targetState = stage,
+            targetState = window,
             transitionSpec = {
                 (fadeIn(Motion.defaultEffects()) + scaleIn(pop, initialScale = 0.92f)) togetherWith
                     fadeOut(Motion.fastEffects()) using SizeTransform(clip = false)
@@ -569,63 +543,45 @@ private fun PairingCard(state: HomeState, actions: HomeActions) {
             label = "pairing"
         ) { shown ->
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                when (shown) {
-                    PairStage.None -> {
-                        InfoRow(
-                            Icons.Rounded.Key,
-                            "Pair a device",
-                            "It types a PIN shown here once. After that it can watch whenever you share, without asking."
+                if (shown == null) {
+                    InfoRow(
+                        Icons.Rounded.Key,
+                        "Pair a device",
+                        "This device shows a code or a PIN for two minutes; the other one types it. " +
+                            "A code is the stronger way; a PIN is shorter, and then both screens show six digits to compare."
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        BigButton(
+                            text = "Show a code",
+                            icon = Icons.Rounded.QrCode,
+                            container = MaterialTheme.colorScheme.secondaryContainer,
+                            content = MaterialTheme.colorScheme.onSecondaryContainer,
+                            enabled = state.protocolReady,
+                            onClick = {
+                                touch.confirm()
+                                actions.openPairing(false)
+                            },
+                            modifier = Modifier.weight(1f)
                         )
                         BigButton(
                             text = "Show a PIN",
-                            icon = Icons.Rounded.Key,
+                            icon = Icons.Rounded.Pin,
                             container = MaterialTheme.colorScheme.secondaryContainer,
                             content = MaterialTheme.colorScheme.onSecondaryContainer,
+                            enabled = state.protocolReady,
                             onClick = {
                                 touch.confirm()
-                                actions.openPairing()
-                            }
+                                actions.openPairing(true)
+                            },
+                            modifier = Modifier.weight(1f)
                         )
                     }
-                    PairStage.Pin -> {
-                        Overline("Type this PIN on the other device", color = violet.onContainer)
-                        CodeTiles(
-                            code = state.castPin ?: "",
-                            group = 4,
-                            container = violet.accent,
-                            content = violet.container,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Countdown(state.castPinClosesAt, violet)
-                        Text(
-                            "While the PIN is on screen nobody who has not paired can watch, and this screen is hidden from screenshots.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = violet.onContainer.copy(alpha = 0.85f)
-                        )
-                        ClosePairing(violet) {
-                            touch.tap()
-                            actions.closePairing()
-                        }
-                    }
-                    PairStage.Code -> {
-                        Overline("Compare this code", color = violet.onContainer)
-                        CodeTiles(
-                            code = state.castSas ?: "",
-                            group = 3,
-                            container = violet.accent,
-                            content = violet.container,
-                            modifier = Modifier.fillMaxWidth(),
-                            tile = 40.dp
-                        )
-                        Text(
-                            "The device that typed the PIN shows the same number. If it does not, someone is in the middle: answer No to the question that follows.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = violet.onContainer.copy(alpha = 0.85f)
-                        )
-                        ClosePairing(violet) {
-                            touch.tap()
-                            actions.closePairing()
-                        }
+                } else {
+                    WindowContent(shown, violet)
+                    Countdown(shown.closesAt, violet)
+                    ClosePairing(violet) {
+                        touch.tap()
+                        actions.closePairing()
                     }
                 }
             }
@@ -682,62 +638,6 @@ private fun Countdown(closesAt: Long, tone: Tone) {
             "Closes by itself in %d:%02d".format(seconds / 60, seconds % 60),
             style = MaterialTheme.typography.labelMedium,
             color = tone.onContainer
-        )
-    }
-}
-
-// ----------------------------------------------------------------------
-// The questions of sharing
-// ----------------------------------------------------------------------
-
-@Composable
-fun WatchDialog(request: WatchRequest, onAnswer: (Boolean) -> Unit) {
-    val touch = rememberAppHaptics()
-    val amber = toneOf(Hue.Amber)
-    AskDialog(
-        status = Statuses.SendAsked,
-        title = "Let a device watch this screen?",
-        detail = "${request.name} at ${request.address} never paired with this device.",
-        onDismiss = { touch.reject(); onAnswer(false) }
-    ) {
-        CodeTiles(request.sas, 3, amber.accent, amber.container, Modifier.fillMaxWidth())
-        Text(
-            "The same number must be on that device. A yes lets it see this screen for this session only; it cannot control anything.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        AnswerRow(
-            key = request.id,
-            no = "No",
-            yes = "Let it watch",
-            onNo = { touch.reject(); onAnswer(false) },
-            onYes = { touch.confirm(); onAnswer(true) }
-        )
-    }
-}
-
-@Composable
-fun DeviceDialog(request: PairRequest, onAnswer: (Boolean) -> Unit) {
-    val touch = rememberAppHaptics()
-    val violet = toneOf(Hue.Violet)
-    AskDialog(
-        status = Statuses.SendPairing,
-        title = "Pair with this device?",
-        detail = "${request.name} typed the PIN.",
-        onDismiss = { touch.reject(); onAnswer(false) }
-    ) {
-        CodeTiles(request.sas, 3, violet.accent, violet.container, Modifier.fillMaxWidth())
-        Text(
-            "The same code must be on the other device. If it is not, someone is in the middle: say No. A yes lets it watch this screen whenever it is shared.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        AnswerRow(
-            key = request.id,
-            no = "No",
-            yes = "Pair",
-            onNo = { touch.reject(); onAnswer(false) },
-            onYes = { touch.success(); onAnswer(true) }
         )
     }
 }

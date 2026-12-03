@@ -16,21 +16,30 @@
  */
 package com.cuscus.wifiscreenstreaming.ui
 
+import com.cuscus.wifiscreenstreaming.input.PadSettings
+
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.cuscus.wifiscreenstreaming.PairRequest
-import com.cuscus.wifiscreenstreaming.WatchRequest
+import com.cuscus.wifiscreenstreaming.Asked
+import com.cuscus.wifiscreenstreaming.ClientPairing
+import com.cuscus.wifiscreenstreaming.PairWindow
+import com.cuscus.wifiscreenstreaming.core.WfssBeacon
+import com.cuscus.wifiscreenstreaming.core.WfssPair
+import com.cuscus.wifiscreenstreaming.core.WfssViewer
 
 /*
  * Module: ui/state (Android)
  *
  * Everything the screens show, written on the main thread only. It lives
- * in memory: transmitters found or typed are forgotten when the
- * application closes, and nothing here is saved except the settings the
- * activity writes on purpose.
+ * in memory: the pairs are read from the native host (the archive of WFSS
+ * is the only place they are kept), and nothing here is saved except the
+ * settings the activity writes on purpose.
  */
+
+/** The sound kept ready before the speakers when watching, in milliseconds. */
+const val SOUND_DELAY_DEFAULT = 80
+val SOUND_DELAYS = listOf(20, 40, 80, 150, 250)
 
 /**
  * Where watching another device stands. Failed, Refused, Lost and Closed stay
@@ -38,12 +47,14 @@ import com.cuscus.wifiscreenstreaming.WatchRequest
  */
 enum class Phase {
     Idle,
+    /** The probes of WFAS v3 look for the paired device on this network. */
     Looking,
+    /** Found: the session waits for the yes of the person on the other device. */
     Linking,
     Live,
-    /** The connection never opened: unreachable, or broken during the handshake. */
+    /** The device was not found, or the session could not be opened. */
     Failed,
-    /** The other device did not prove to be a paired one: nothing was opened. */
+    /** The other device said no. */
     Refused,
     /** An open session broke. */
     Lost,
@@ -54,57 +65,31 @@ enum class Phase {
 /** The two halves of the home screen. */
 enum class Mode { Receive, Send }
 
-/** What the receiver measures, for the stage: the dot, the tiles and the chips. */
-data class RxStats(
-    val fps: Int,
-    val mbps: Double,
-    val rttMs: Long?,
-    val lossPercent: Double,
-    val behindMs: Int,
-    val frozen: Boolean,
-    val starved: Boolean,
-    val paused: Boolean
-) {
-    /** 0 smooth, 1 struggling a little, 2 waiting or too slow. */
-    val level: Int
-        get() = when {
-            frozen || starved || lossPercent > 5.0 -> 2
-            lossPercent > 1.0 || (rttMs ?: 0L) > 120L || behindMs > 100 -> 1
-            else -> 0
-        }
-}
+/** How this device pairs as the side that types: the code of the other one, or its PIN. */
+enum class PairWay { Code, Pin }
 
-/** What the sharing service measures, for the tiles of the send side. */
+/** What the receiver measures, for the stage: the dot and the tiles. */
+data class RxStats(
+    val level: Int,
+    val lossPercent: Double,
+    val rttMs: Int
+)
+
+/** What the sharing service sends, for the tiles of the send side. */
 data class CastStats(
     val width: Int,
     val height: Int,
     val fps: Int,
-    val codec: String,
-    val mbps: Double,
-    val rttMs: Int,
-    val starved: Boolean
+    val mbps: Double
 )
 
 enum class Pointer { Tap, Trackpad }
 
-data class Machine(
-    val name: String,
-    val host: String,
-    val port: Int,
-    val paired: Boolean = false,
-    /** Typed by hand in this run: kept in the list (in memory) even when it does not announce itself. */
-    val remembered: Boolean = false,
-    val online: Boolean = false
-) {
-    val address: String get() = "$host:$port"
-}
-
 class HomeState {
 
-    val machines = mutableStateListOf<Machine>()
-
     var phase by mutableStateOf(Phase.Idle)
-    var current by mutableStateOf<Machine?>(null)
+    /** The pair being watched (or last watched), by its name here. */
+    var current by mutableStateOf<WfssPair?>(null)
     var note by mutableStateOf("Nothing connected")
     var booting by mutableStateOf(true)
     var settingsOpen by mutableStateOf(false)
@@ -120,59 +105,65 @@ class HomeState {
     /** Which half of the home screen is shown. In memory only. */
     var mode by mutableStateOf(Mode.Receive)
 
-    var pinAsk by mutableStateOf<PinAsk?>(null)
-    var sasAsk by mutableStateOf<SasAsk?>(null)
+    // WFSS, from the native host.
+    var protocolError by mutableStateOf<String?>(null)
+    var protocolReady by mutableStateOf(false)
+    var pairs by mutableStateOf<List<WfssPair>>(emptyList())
+    var forgetAsked by mutableStateOf<Int?>(null)
+
+    // Watching (R).
+    /** The way of pairing open on the receive side, or null. */
+    var pairWay by mutableStateOf<PairWay?>(null)
+    var beacons by mutableStateOf<List<WfssBeacon>>(emptyList())
+    var clientPairing by mutableStateOf<ClientPairing?>(null)
     var stats by mutableStateOf<String?>(null)
     var rxStats by mutableStateOf<RxStats?>(null)
     /** The sound of this session is muted here. Per session, never saved. */
     var muted by mutableStateOf(false)
-    var manualOpen by mutableStateOf(false)
-    var manualHost by mutableStateOf("")
-    var manualPort by mutableStateOf("5000")
     var wantsInput by mutableStateOf(false)
-    var controlOnly by mutableStateOf(false)
-
-    /** Why the last connection was not opened, while the person decides what to do. */
-    var viewRefusal by mutableStateOf<ViewRefusal?>(null)
-
-    // The session being watched.
-    var verified by mutableStateOf(false)
-    var sas by mutableStateOf<String?>(null)
-    var refusal by mutableStateOf<String?>(null)
-    /** This session has no picture: the stage shows the touchpad. Per session, never saved. */
-    var padOnly by mutableStateOf(false)
     var sound by mutableStateOf(true)
-    var neverCompress by mutableStateOf(false)
-    var rxProfile by mutableStateOf("")
+    /** Milliseconds of sound kept ready before the speakers (SOUND_DELAYS). */
+    var soundDelay by mutableStateOf(SOUND_DELAY_DEFAULT)
+    /** The other device may grant control in this session (bit 2 of the flows). */
+    var controlPossible by mutableStateOf(false)
+    /** CONTROL_STATE (section 29.2): 1 while this device controls. */
+    var controlState by mutableStateOf(0)
+    /** The three digits of a request of control while it waits (section 31.2). */
+    var controlCode by mutableStateOf<Int?>(null)
+    var controlAsking by mutableStateOf(false)
+    /** When the request of control now waiting was sent (elapsedRealtime, ms). */
+    var controlAskedAt by mutableStateOf(0L)
+    /** What came of the last request of control, in words; null after a grant or a new request. */
+    var controlNote by mutableStateOf<String?>(null)
+    /**
+     * Until when the other device most likely refuses the requests of
+     * control of this pair at once (section 31.4: 60 s after a no, 10
+     * minutes after three in 10 minutes), as counted here (elapsedRealtime).
+     */
+    var controlPauseUntil by mutableStateOf(0L)
+    /** Never true any more: control needs the picture (section 9). Kept for the touchpad of the stage. */
+    var padOnly by mutableStateOf(false)
+    /** Why this session has no picture, when the other device sends none. */
+    var noPicture by mutableStateOf<String?>(null)
 
     // This device.
     var deviceName by mutableStateOf("")
 
-    // Sharing this screen.
+    // Sharing this screen (T).
     var castRunning by mutableStateOf(false)
     var castAddresses by mutableStateOf<List<String>>(emptyList())
-    var castPort by mutableStateOf(5000)
-    var castViewer by mutableStateOf<String?>(null)
-    var castViewerVerified by mutableStateOf(false)
     var castLive by mutableStateOf<CastStats?>(null)
     var castNote by mutableStateOf("")
-    var castPin by mutableStateOf<String?>(null)
-    /** When the pairing window closes by itself (System.currentTimeMillis), 0 when none is open. */
-    var castPinClosesAt by mutableStateOf(0L)
-    var castSas by mutableStateOf<String?>(null)
-    var watchAsk by mutableStateOf<WatchRequest?>(null)
-    var deviceAsk by mutableStateOf<PairRequest?>(null)
-    var txWatch by mutableStateOf("ask")
+    var window by mutableStateOf<PairWindow?>(null)
+    var question by mutableStateOf<Asked?>(null)
+    var viewers by mutableStateOf<List<WfssViewer>>(emptyList())
+    var paused by mutableStateOf<Map<Int, Long>>(emptyMap())
     var txSound by mutableStateOf(false)
-    var txSoundOpen by mutableStateOf(false)
-    var txHevc by mutableStateOf(false)
-    var txProfile by mutableStateOf("smooth")
-    var txPort by mutableStateOf(5000)
+    /** The speakers of this device are silent while its sound is sent. */
+    var muteWhileSending by mutableStateOf(true)
 
-    // What is stored, for the privacy section.
-    var stored by mutableStateOf<List<Pair<String, Boolean>>>(emptyList())
-    var pairedTransmitters by mutableStateOf(0)
-    var pairedReceivers by mutableStateOf(0)
+    // What is stored, for the privacy section: path, what it holds, present.
+    var stored by mutableStateOf<List<Triple<String, String, Boolean>>>(emptyList())
 
     var video by mutableStateOf<Pair<Int, Int>?>(null)
     var geometry by mutableStateOf<String?>(null)
@@ -185,19 +176,32 @@ class HomeState {
     var barX by mutableStateOf(0.04f)
     var barY by mutableStateOf(0.94f)
     var overlayOpen by mutableStateOf(false)
+    /** The zoom of the picture on this device (input/StageZoom): 1 to 4, and its pan in pixels. */
+    var zoom by mutableStateOf(1f)
+    var panX by mutableStateOf(0f)
+    var panY by mutableStateOf(0f)
+    /** While controlling, the picture is late and commands are paused (section 35). */
+    var videoLate by mutableStateOf(false)
+    /** Modifiers armed on the row of keys: they apply to the next key, then let go. */
+    var modifiers by mutableStateOf<Set<Int>>(emptySet())
+    /** How the touch surface behaves while controlling. */
+    var pad by mutableStateOf(PadSettings())
 
     val looking: Boolean get() = phase == Phase.Looking
     val busy: Boolean get() = phase == Phase.Looking || phase == Phase.Linking
     val calm: Boolean get() = calmMotion || systemCalm
+    val watching: Boolean get() = phase == Phase.Looking || phase == Phase.Linking || phase == Phase.Live
+    val controlling: Boolean get() = controlState == 1
+    val admitted: List<WfssViewer> get() = viewers.filter { it.admitted }
 
     val headline: String
         get() = when (phase) {
-            Phase.Idle -> "Ready when you are"
-            Phase.Looking -> "Looking around"
-            Phase.Linking -> "Reaching ${current?.name ?: "the other device"}"
-            Phase.Live -> current?.name ?: "Streaming"
+            Phase.Idle -> if (pairs.isEmpty()) "Pair a device first" else "Ready when you are"
+            Phase.Looking -> "Looking for ${current?.name?.ifEmpty { null } ?: "the other device"}"
+            Phase.Linking -> "Waiting for a yes"
+            Phase.Live -> current?.name?.ifEmpty { null } ?: "Streaming"
             Phase.Failed -> "Could not connect"
-            Phase.Refused -> "Not verified"
+            Phase.Refused -> "The other device said no"
             Phase.Lost -> "Connection lost"
             Phase.Closed -> "Session ended"
         }
@@ -206,20 +210,16 @@ class HomeState {
     val castHeadline: String
         get() = when {
             !castRunning -> "Share this screen"
-            watchAsk != null -> "Someone asks to watch"
-            castSas != null -> "Compare the code"
-            castPin != null -> "Pairing is open"
-            castViewer != null -> "${castViewer} is watching"
+            question != null -> "Someone asks"
+            window != null -> "Pairing is open"
+            admitted.isNotEmpty() -> if (admitted.size == 1) "${admitted[0].name.ifEmpty { "A guest" }} is watching" else "${admitted.size} devices are watching"
             else -> "Waiting for a viewer"
         }
 
     companion object {
 
         fun demo(): HomeState = HomeState().apply {
-            machines += Machine("Computer", "192.168.1.174", 5000, remembered = true)
-            machines += Machine("Studio", "192.168.1.42", 5000, remembered = true)
-            machines += Machine("Laptop", "192.168.1.98", 5000)
-            note = "3 machines"
+            note = "Nothing connected"
         }
     }
 }

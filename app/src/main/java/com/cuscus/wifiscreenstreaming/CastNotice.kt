@@ -36,20 +36,23 @@ import com.cuscus.wifiscreenstreaming.core.Wfss
  * chip in the status bar, so that a shared screen is never out of sight.
  *
  *  - Ready: nobody is watching yet; the chip says "Ready".
- *  - Watching: who watches, what goes out, and for how long (the chip
- *    counts up).
- *  - Pairing: the window that accepts a PIN, as a bar that empties and a
- *    chip that counts down. The PIN itself is never in a notification: it
- *    could be read on a locked screen.
- *  - A request to watch: who asks, the code to compare, Refuse and Let it
- *    watch, as a bar that empties in 45 s; ongoing until answered or over.
+ *  - Watching: who watches (the names given to the pairs here), what goes
+ *    out, and for how long (the chip counts up).
+ *  - Pairing: the window of WFAS v3, as a bar that empties and a chip that
+ *    counts down, and "video stopped: pairing window open" (section 40.3).
+ *    The code and the PIN are never in a notification: they could be read
+ *    on a locked screen.
+ *  - A question of the host (a paired device asks to watch, a guest, a
+ *    pairing): who asks and Refuse; the answer yes is given only in the
+ *    application, where the question is shown whole, the buttons wait 1 s
+ *    and No is first (section 40.1). No answer in 30 s is a no.
  *
  * On a locked screen only a version without names or codes is shown.
  * Before Android 16 the same notifications appear as ordinary ones, with a
  * plain progress bar where Android 16 has its own style.
  *
- * Everything shown is read from Cast (memory only) when something changes;
- * nothing here is stored.
+ * Everything shown is read from Cast and Protocol (memory only) when
+ * something changes; nothing here is stored.
  */
 class CastNotice(private val context: Context) {
 
@@ -60,17 +63,15 @@ class CastNotice(private val context: Context) {
     // What was last posted, to post again only when something visible changed.
     private var lastState = ""
     private var lastStatsAt = 0L
-    private var ask: Ask? = null
-
-    private class Ask(val request: WatchRequest, val startedAt: Long, val endsAt: Long)
+    private var askShown: Long? = null
 
     // Redraws the bars once a second while a countdown runs (the pairing
-    // window, a request to watch), and stops by itself when none does.
+    // window, a question), and stops by itself when none does.
     private var ticking = false
     private val ticker = object : Runnable {
         override fun run() {
-            val asking = synchronized(lock) { ask != null }
-            val pairing = Cast.running && Cast.pairingPin != null
+            val asking = Protocol.question != null
+            val pairing = Cast.running && Protocol.window != null
             if (asking) postAsk()
             if (pairing) post()
             synchronized(lock) {
@@ -97,7 +98,7 @@ class CastNotice(private val context: Context) {
         )
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ASK, "Requests to watch", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "A device that never paired asks to watch this screen"
+                description = "A paired device, a guest or a pairing asks for an answer on this device"
             }
         )
     }
@@ -109,21 +110,32 @@ class CastNotice(private val context: Context) {
     /** The notification the service starts in the foreground with. */
     fun starting(): Notification = sharing()
 
-    /** Posts the sharing notification again when what it shows changed. Any thread. */
+    /** Posts the notifications again when what they show changed. Any thread. */
     fun refresh(force: Boolean = false) {
         if (!Cast.running) return
         val now = System.currentTimeMillis()
-        val live = Cast.live
+        val stats = Cast.stats
         val state = signature()
-        synchronized(lock) {
+        val post = synchronized(lock) {
             // Figures change every second: they are redrawn at most every few seconds.
             val statsOnly = state == lastState
-            if (!force && statsOnly && (live == null || now - lastStatsAt < STATS_EVERY_MS)) return
-            lastState = state
-            if (live != null) lastStatsAt = now
+            if (!force && statsOnly && (stats == null || now - lastStatsAt < STATS_EVERY_MS)) {
+                false
+            } else {
+                lastState = state
+                if (stats != null) lastStatsAt = now
+                true
+            }
         }
-        post()
-        if (Cast.pairingPin != null) startTicking()
+        if (post) post()
+        val q = Protocol.question
+        if (q != null) {
+            if (askShown != q.q.id) postAsk()
+            startTicking()
+        } else if (askShown != null) {
+            cancelAsk()
+        }
+        if (Protocol.window != null) startTicking()
     }
 
     private fun post() {
@@ -132,11 +144,11 @@ class CastNotice(private val context: Context) {
 
     /** What decides the look, apart from the figures. */
     private fun signature(): String =
-        "${Cast.viewer}|${Cast.viewerVerified}|${Cast.pairingPin != null}|${Cast.pairingSas != null}|${Cast.addresses.firstOrNull()}"
+        "${Protocol.viewers.joinToString { it.name + it.admitted }}|${Protocol.window != null}|${Protocol.question?.q?.id}|${Cast.stats?.width}"
 
     private fun sharing(): Notification {
-        val viewer = Cast.viewer
-        val pairing = Cast.pairingPin != null
+        val watching = Protocol.viewers.filter { it.admitted }
+        val pairing = Protocol.window != null || Protocol.question?.q?.kind == Wfss.Q_PAIRING
         val builder = base(CHANNEL_STATE)
             .setOngoing(true)
             .setContentIntent(openApp())
@@ -144,36 +156,32 @@ class CastNotice(private val context: Context) {
 
         when {
             pairing -> pairingLook(builder)
-            viewer != null -> watchingLook(builder, viewer)
+            watching.isNotEmpty() -> watchingLook(builder, watching.map { it.name.ifEmpty { "a guest" } })
             else -> readyLook(builder)
         }
         builder.setPublicVersion(
             base(CHANNEL_STATE)
                 .setOngoing(true)
-                .setContentTitle(if (viewer != null) "Someone is watching this screen" else "Screen sharing is on")
+                .setContentTitle(if (watching.isNotEmpty()) "Someone is watching this screen" else "Screen sharing is on")
                 .build()
         )
         return builder.build()
     }
 
     private fun readyLook(builder: Notification.Builder) {
-        val address = Cast.addresses.firstOrNull()?.let { "$it:${Cast.port}" }
         builder.setContentTitle("Ready to share this screen")
-            .setContentText(if (address != null) "Nobody is watching. Connect to $address" else "Nobody is watching")
+            .setContentText("Nobody is watching. Only paired devices can ask to.")
             .setShowWhen(false)
         promote(builder, chip = "Ready")
     }
 
-    private fun watchingLook(builder: Notification.Builder, viewer: String) {
-        val live = Cast.live
-        val trust = if (Cast.viewerVerified) "Paired, verified" else "Not paired: this session only"
-        val figures = live?.let {
-            "${it.width}x${it.height}, ${it.fps} fps, ${Wfss.codecName(it.codec)}\n" +
-                "%.1f Mbit/s, %d ms".format(it.sentBps / 1_000_000.0, it.rttMs)
-        }
-        builder.setContentTitle("$viewer is watching this screen")
-            .setContentText(trust)
-            .setStyle(Notification.BigTextStyle().bigText(if (figures != null) "$trust\n$figures" else trust))
+    private fun watchingLook(builder: Notification.Builder, names: List<String>) {
+        val stats = Cast.stats
+        val who = names.joinToString(", ")
+        val figures = stats?.let { "${it.width}x${it.height}, ${it.fps} fps, %.1f Mbit/s".format(it.mbps) }
+        builder.setContentTitle(if (names.size == 1) "$who is watching this screen" else "$who are watching this screen")
+            .setContentText(figures ?: "Encrypted, paired")
+        if (figures != null) builder.setStyle(Notification.BigTextStyle().bigText("Encrypted, paired\n$figures"))
         // The chip counts the time watched.
         val since = Cast.watchingSince
         if (since > 0L) builder.setWhen(since).setShowWhen(true).setUsesChronometer(true)
@@ -182,75 +190,67 @@ class CastNotice(private val context: Context) {
 
     private fun pairingLook(builder: Notification.Builder) {
         val now = System.currentTimeMillis()
-        val opened = Cast.pairingOpenedAt
-        val closes = Cast.pairingClosesAt
-        val comparing = Cast.pairingSas != null
-        builder.setContentTitle(if (comparing) "Pairing: compare the code" else "Pairing is open")
-            .setContentText(
-                if (comparing) "Open the app and compare the code with the other device"
-                else "Type the PIN shown in the app on the other device"
-            )
-        if (!comparing && closes > now) {
-            builder.setWhen(closes).setShowWhen(true).setUsesChronometer(true).setChronometerCountDown(true)
-            countdown(builder, opened, closes, now, R.drawable.notice_key)
+        val w = Protocol.window
+        // Section 40.3: the indicator while a window or a question of approval is open.
+        builder.setContentTitle("video stopped: pairing window open")
+            .setContentText("Open the app to see the code or the PIN")
+        if (w != null && w.closesAt > now) {
+            builder.setWhen(w.closesAt).setShowWhen(true).setUsesChronometer(true).setChronometerCountDown(true)
+            countdown(builder, w.openedAt, w.closesAt, now, R.drawable.notice_key)
         }
-        promote(builder, chip = if (comparing) "Code" else null)
+        promote(builder, chip = "Pairing")
     }
 
     // ------------------------------------------------------------------
-    // A request to watch
+    // A question
     // ------------------------------------------------------------------
 
-    /** Shows the question; it stays until answered, refused or over ([seconds]). */
-    fun askWatch(request: WatchRequest, seconds: Long) {
-        val now = System.currentTimeMillis()
-        synchronized(lock) { ask = Ask(request, now, now + seconds * 1000L) }
-        postAsk()
-        startTicking()
-    }
-
-    fun cancelAsk() {
-        synchronized(lock) { ask = null }
-        runCatching { manager.cancel(ASK_ID) }
+    private fun askText(q: com.cuscus.wifiscreenstreaming.core.WfssEvent.Question): Pair<String, String> {
+        val name = q.name.ifEmpty { "(no name)" }
+        return when (q.kind) {
+            Wfss.Q_SCREEN -> "$name wants to watch this screen" to
+                "Code of the pair ${q.code}" + (if (q.audio) ", with the audio" else "") + ". Open the app to answer."
+            Wfss.Q_GUEST -> "A guest asks to watch this screen" to
+                "$name, declared, not verified, from ${q.address}. Open the app to answer."
+            else -> "A device asks to pair" to "$name, declared, not verified, from ${q.address}. Open the app to answer."
+        }
     }
 
     private fun postAsk() {
-        val current = synchronized(lock) { ask } ?: return
-        val request = current.request
+        val asked = Protocol.question ?: return cancelAsk()
+        val q = asked.q
         val now = System.currentTimeMillis()
-        if (now >= current.endsAt) {
+        val endsAt = asked.shownAt + ASK_MS
+        if (now >= endsAt) {
             cancelAsk()
             return
         }
+        val (title, text) = askText(q)
         val builder = base(CHANNEL_ASK)
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_STATUS)
-            .setContentTitle("${request.name} asks to watch this screen")
-            .setContentText("Not paired. Code ${request.sas.chunked(3).joinToString(" ")} must match the one it shows.")
+            .setContentTitle(title)
+            .setContentText(text)
             .setContentIntent(openApp())
-            .setTimeoutAfter(current.endsAt - now)
+            .setTimeoutAfter(endsAt - now)
             .setOnlyAlertOnce(true)
-            .setWhen(current.endsAt)
+            .setWhen(endsAt)
             .setShowWhen(true)
             .setUsesChronometer(true)
             .setChronometerCountDown(true)
-            .addAction(Notification.Action.Builder(null, "Refuse", service(CastService.ACTION_WATCH_NO, 2, request.id)).build())
-        // A button of a notification works on a locked device too. Saying yes from here is
-        // only offered where the system can ask for the unlock first (Android 12); before
-        // that, tapping the notification opens the application, which needs the unlock.
-        if (Build.VERSION.SDK_INT >= 31) {
-            builder.addAction(
-                Notification.Action.Builder(null, "Let it watch", service(CastService.ACTION_WATCH_YES, 3, request.id))
-                    .setAuthenticationRequired(true)
-                    .build()
-            )
-        }
-        countdown(builder, current.startedAt, current.endsAt, now, R.drawable.notice_eye)
+            .addAction(Notification.Action.Builder(null, "Refuse", service(CastService.ACTION_REFUSE, 2, q.id)).build())
+        countdown(builder, asked.shownAt, endsAt, now, R.drawable.notice_eye)
         promote(builder, chip = null)
         builder.setPublicVersion(
-            base(CHANNEL_ASK).setContentTitle("A device asks to watch this screen").build()
+            base(CHANNEL_ASK).setContentTitle("A device asks for an answer on this device").build()
         )
+        askShown = q.id
         runCatching { manager.notify(ASK_ID, builder.build()) }
+    }
+
+    fun cancelAsk() {
+        askShown = null
+        runCatching { manager.cancel(ASK_ID) }
     }
 
     // ------------------------------------------------------------------
@@ -295,7 +295,7 @@ class CastNotice(private val context: Context) {
         }
     }
 
-    /** Takes the request down and stops the countdowns: the service is stopping. */
+    /** Takes the question down and stops the countdowns: the service is stopping. */
     fun close() {
         main.removeCallbacks(ticker)
         cancelAsk()
@@ -326,6 +326,10 @@ class CastNotice(private val context: Context) {
         private const val CHANNEL_ASK = "cast-ask"
         private const val STATS_EVERY_MS = 3_000L
         private const val TICK_MS = 1_000L
+
+        /** No answer in 30 s is a no (section 40.1): the host counts it, the notification follows. */
+        private const val ASK_MS = 30_000L
+
         /** The blue of the icon, for the small icon and the bars; never a colorized background. */
         private const val ACCENT = 0xFF3D8FD6.toInt()
     }

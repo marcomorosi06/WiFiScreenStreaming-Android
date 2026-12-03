@@ -3,14 +3,19 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Android asks for this for any socket, the local network included.
-         The application only ever talks to numeric addresses of the local
-         network: it never connects to the Internet and resolves no name. -->
+         The application only ever talks to addresses of the local network
+         (WFSS on WFAS v3, ports 14114 and 14115): it never connects to the
+         Internet and resolves no name. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- To follow Wi-Fi and hotspot changes while sharing. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Only to keep the Wi-Fi radio out of power save while a session runs
          (WifiAwake): it changes how the radio sleeps, not where data goes. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Only while sharing: the probes of WFAS v3 that look for this device
+         arrive as broadcast datagrams, which some devices drop in power save
+         unless the application asks to receive them. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
     <!-- Sharing this screen: a foreground service, always with its notification. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -22,9 +27,15 @@
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!-- Only to capture what this device plays while sharing, if the person turns the sound on. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Only for the feel of the touch surface while this device controls another
+         one (short clicks and ticks, marked as touch feedback so Android's own
+         setting applies). Not a runtime permission; it reads nothing. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
 
-    <!-- No backup of any kind: the key of this device and the paired devices
-         stay on this device, and so do the settings. -->
+    <!-- No backup of any kind: the archive of WFSS (the pairs), its key and
+         the settings stay on this device (section 6.1 of the specification:
+         getNoBackupFilesDir, allowBackup false, extraction rules that
+         exclude everything). -->
     <application
         android:allowBackup="false"
         android:usesCleartextTraffic="false"

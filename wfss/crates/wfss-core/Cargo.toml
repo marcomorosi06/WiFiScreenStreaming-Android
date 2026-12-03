@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MIT (the WFSS project license, file LICENSE).
+[package]
+name = "wfss-core"
+description = "WFSS protocol core, sans-IO: the Noise handshake of section 9.3, the session keys, the psk chains, the Hello counters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+authors.workspace = true
+
+[features]
+# The entry point of the fuzz target of the connection machine
+# (src/fuzz.rs, fuzz/fuzz_targets/ingress.rs): never part of a build of the
+# library.
+fuzz-api = ["wfss-wire/fuzz-api"]
+
+[dependencies]
+wfas3-sys = { path = "../wfas3-sys" }
+wfss-wire = { path = "../wfss-wire" }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+# The tests use the builders of valid video frames of wfss-wire.
+wfss-wire = { path = "../wfss-wire", features = ["fuzz-api"] }
+
+[lints]
+workspace = true

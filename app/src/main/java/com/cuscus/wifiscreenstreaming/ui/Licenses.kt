@@ -59,8 +59,17 @@ private val COMPONENTS = listOf(
         "European Union Public Licence 1.2", "EUPL-1.2.txt"
     ),
     Component(
-        "Bouncy Castle (bcprov)", "X25519, Ed25519, J-PAKE, ChaCha20-Poly1305",
-        "MIT licence", "BouncyCastle.txt"
+        "WFSS protocol library (wfss-core, wfss-wire, wfas3-sys)", "WFSS, WFSS-control and WFAS v3, by Marco Morosi, used unmodified",
+        "MIT licence", "WFSS-MIT.txt"
+    ),
+    Component(
+        "WFAS v3 primitives: HACL*, KaRaMeL headers, libcrux ML-KEM-768, fiat-crypto; zeroize; Unicode Character Database",
+        "the cryptography of WFAS v3, erasing secrets, the classes of TEXT (their licence texts in the notices of the WFSS library)",
+        "MIT, Apache License 2.0, BSD-1-Clause, Unicode License v3", "WFSS-THIRD-PARTY.txt"
+    ),
+    Component(
+        "Rust standard library", "the runtime of the native part (the Rust project)",
+        "Apache License 2.0 (dual-licensed MIT or Apache-2.0)", "Apache-2.0.txt"
     ),
     Component(
         "Jetpack Compose, Material 3, Material icons", "the interface (Google, the Android Open Source Project)",

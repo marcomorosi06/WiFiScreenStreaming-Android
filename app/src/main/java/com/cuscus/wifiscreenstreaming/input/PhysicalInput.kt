@@ -19,6 +19,8 @@ package com.cuscus.wifiscreenstreaming.input
 import com.cuscus.wifiscreenstreaming.core.BUTTON_RIGHT
 import com.cuscus.wifiscreenstreaming.core.BUTTON_MIDDLE
 import com.cuscus.wifiscreenstreaming.core.BUTTON_LEFT
+import com.cuscus.wifiscreenstreaming.core.BUTTON_BACK
+import com.cuscus.wifiscreenstreaming.core.BUTTON_FORWARD
 import com.cuscus.wifiscreenstreaming.core.Vk
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -103,12 +105,16 @@ object PhysicalInput {
         MotionEvent.BUTTON_PRIMARY -> BUTTON_LEFT
         MotionEvent.BUTTON_SECONDARY -> BUTTON_RIGHT
         MotionEvent.BUTTON_TERTIARY -> BUTTON_MIDDLE
+        MotionEvent.BUTTON_BACK -> BUTTON_BACK
+        MotionEvent.BUTTON_FORWARD -> BUTTON_FORWARD
         else -> null
     }
 
     val buttons = listOf(
         MotionEvent.BUTTON_PRIMARY,
         MotionEvent.BUTTON_SECONDARY,
-        MotionEvent.BUTTON_TERTIARY
+        MotionEvent.BUTTON_TERTIARY,
+        MotionEvent.BUTTON_BACK,
+        MotionEvent.BUTTON_FORWARD
     )
 }

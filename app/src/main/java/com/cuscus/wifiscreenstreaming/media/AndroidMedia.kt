@@ -30,15 +30,14 @@ import android.media.projection.MediaProjection
 import android.os.Build
 import android.view.Surface
 import androidx.annotation.RequiresApi
-import com.cuscus.wifiscreenstreaming.core.AnnexB
 import com.cuscus.wifiscreenstreaming.core.Wfss
-import com.cuscus.wifiscreenstreaming.core.WfasAudioSink
-import com.cuscus.wifiscreenstreaming.core.WfasAudioSource
-import com.cuscus.wifiscreenstreaming.core.WfasPayloadDecoder
-import com.cuscus.wifiscreenstreaming.core.WfasPayloadEncoder
+import com.cuscus.wifiscreenstreaming.core.WfssAudioCapture
 import com.cuscus.wifiscreenstreaming.core.WfssDescriptor
 import com.cuscus.wifiscreenstreaming.core.WfssLog
 import com.cuscus.wifiscreenstreaming.core.WfssMeter
+import com.cuscus.wifiscreenstreaming.core.WfssOpusDecoder
+import com.cuscus.wifiscreenstreaming.core.WfssOpusEncoder
+import com.cuscus.wifiscreenstreaming.core.WfssSpeaker
 import com.cuscus.wifiscreenstreaming.core.WfssVideoSink
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -47,15 +46,17 @@ import java.nio.ByteOrder
  * Module: media (Android)
  *
  * The Android side of the picture and the sound, behind the interfaces of
- * the shared core:
+ * the shared core (core/WfssMedia.kt). The protocol (WFSS on WFAS v3) runs
+ * in the native host; these only move pictures and sound in and out of it:
  *  - AndroidCodecs: which codecs this device has;
- *  - SurfaceDecoder (WfssVideoSink): the receiver's decoder, straight onto
- *    the stage's surface;
- *  - AudioTrackSink (WfasAudioSink): the speakers;
- *  - CodecOpusDecoder / CodecOpusEncoder: the Opus payload two WiFi Screen
- *    Streaming applications may agree on (WFAS itself is unchanged);
- *  - PlaybackAudioSource (WfasAudioSource): what this device plays, for the
- *    transmitter. Opened only while a receiver is being served.
+ *  - SurfaceDecoder (WfssVideoSink): the decoder of R, straight onto the
+ *    surface of the stage. MediaCodec runs in the media process of the
+ *    system, which is the isolation section 36 asks for on Android;
+ *  - AudioTrackSink (WfssSpeaker): the speakers;
+ *  - CodecOpusDecoder / CodecOpusEncoder: Opus with the codecs of the
+ *    device (section 36: no third-party decoder in the process of the app);
+ *  - PlaybackAudioSource (WfssAudioCapture): what this device plays, for
+ *    T. Opened only while the host asks for sound.
  *
  * Privacy: pictures go from the network to the decoder to the screen and
  * nowhere else; sound buffers are reused and overwritten when a stream
@@ -72,14 +73,10 @@ object AndroidCodecs {
     private fun has(mime: String, encoder: Boolean): Boolean =
         list.any { info -> info.isEncoder == encoder && info.supportedTypes.any { it.equals(mime, ignoreCase = true) } }
 
-    /** CAPS bits of the encoders: H.264 everywhere, H.265 where the device has one. */
-    fun encoders(): Int {
-        var mask = 0
-        if (has(MediaFormat.MIMETYPE_VIDEO_AVC, true)) mask = mask or Wfss.codecBit(Wfss.CODEC_H264)
-        if (has(MediaFormat.MIMETYPE_VIDEO_HEVC, true)) mask = mask or Wfss.codecBit(Wfss.CODEC_H265)
-        return mask
-    }
+    /** T sends H.264 (CONFIG codec 1): every Android device has an encoder for it. */
+    val h264Encoder: Boolean by lazy { has(MediaFormat.MIMETYPE_VIDEO_AVC, true) }
 
+    /** The decoders of R, as bits of Wfss.codecBit. */
     fun decoders(): Int {
         var mask = 0
         if (has(MediaFormat.MIMETYPE_VIDEO_AVC, false)) mask = mask or Wfss.codecBit(Wfss.CODEC_H264)
@@ -120,6 +117,23 @@ class SurfaceDecoder(
     @Volatile
     var rendered = 0L
         private set
+
+    // Capture instants (microseconds of the other device): the newest frame
+    // given to the decoder and the last picture shown, for section 35's
+    // "video behind" (Viewer.behind).
+    @Volatile
+    private var newestCaptureUs = 0L
+
+    @Volatile
+    private var shownCaptureUs = 0L
+
+    /** How far the picture shown is behind the newest frame received, in ms; 0 when not known. */
+    fun lagMs(): Long {
+        val newest = newestCaptureUs
+        val shown = shownCaptureUs
+        if (newest == 0L || shown == 0L) return 0L
+        return ((newest - shown) / 1000L).coerceAtLeast(0L)
+    }
 
     // Technical log only (WfssLog): what the decoder did over the last second.
     private val decodeLog = DecoderLog()
@@ -209,7 +223,7 @@ class SurfaceDecoder(
         }
         var sps: ByteArray? = null
         var pps: ByteArray? = null
-        AnnexB.forEachNal(sets, 0, sets.size) { at, size ->
+        AnnexB.forEachNal(sets) { at, size ->
             val type = sets[at].toInt() and 0x1F
             val unit = START_CODE + sets.copyOfRange(at, at + size)
             if (type == 7 && sps == null) sps = unit
@@ -245,6 +259,7 @@ class SurfaceDecoder(
                             // Shown now. The timestamp of the frame comes from the other
                             // device's clock and must not decide when the screen shows it.
                             active.releaseOutputBuffer(index, System.nanoTime())
+                            shownCaptureUs = info.presentationTimeUs
                             rendered++
                             decodeLog.rendered.incrementAndGet()
                         }
@@ -311,6 +326,7 @@ class SurfaceDecoder(
                 buffer.clear()
                 buffer.put(data, offset, length)
                 active.queueInputBuffer(index, 0, length, captureUs, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                if (captureUs > newestCaptureUs) newestCaptureUs = captureUs
                 decodeLog.queued++
                 decodeLog.queuedSinceOpen++
                 decodeLog.second(this)
@@ -377,7 +393,13 @@ class SurfaceDecoder(
  * The speakers. Writes never block: above 150 ms waiting, new samples are
  * dropped so the sound stays with the picture.
  */
-class AudioTrackSink(private val onStatus: (String) -> Unit) : WfasAudioSink {
+/**
+ * The speakers. [delayMs] is the sound kept ready before them: a packet
+ * that would take the queue past it, plus one packet of room, is left out,
+ * so that the delay does not grow when the other device's clock runs a
+ * little faster than this one or after a burst of the network.
+ */
+class AudioTrackSink(private val delayMs: Int = 80, private val onStatus: (String) -> Unit) : WfssSpeaker {
 
     @Volatile
     var muted = false
@@ -391,6 +413,7 @@ class AudioTrackSink(private val onStatus: (String) -> Unit) : WfasAudioSink {
     private var rate = 48000
     private var channels = 2
     private var silence = ShortArray(0)
+    private var target = 0
 
     override fun open(sampleRate: Int, channels: Int): Boolean {
         close()
@@ -398,7 +421,9 @@ class AudioTrackSink(private val onStatus: (String) -> Unit) : WfasAudioSink {
         this.channels = channels
         return try {
             val mask = if (channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
-            val bytes = sampleRate / 5 * channels * 2
+            target = sampleRate * delayMs.coerceIn(20, 500) / 1000
+            // Twice the target, at least 100 ms: the track never refuses what the target allows.
+            val bytes = maxOf(target * 2, sampleRate / 10) * channels * 2
             val minimum = AudioTrack.getMinBufferSize(sampleRate, mask, AudioFormat.ENCODING_PCM_16BIT)
             val made = AudioTrack.Builder()
                 .setAudioAttributes(
@@ -431,7 +456,8 @@ class AudioTrackSink(private val onStatus: (String) -> Unit) : WfasAudioSink {
     override fun write(samples: ShortArray, count: Int) {
         val out = track ?: return
         if (count <= 0) return
-        if (pendingFrames() > rate * 3 / 20) return
+        // One packet of 20 ms above the target.
+        if (pendingFrames() + count / channels > target + rate / 50) return
         val data = if (muted) {
             if (silence.size < count) silence = ShortArray(count)
             silence
@@ -458,7 +484,7 @@ class AudioTrackSink(private val onStatus: (String) -> Unit) : WfasAudioSink {
 }
 
 /** Opus decoded by the device's own decoder. */
-class CodecOpusDecoder : WfasPayloadDecoder {
+class CodecOpusDecoder : WfssOpusDecoder {
 
     private var codec: MediaCodec? = null
     private var channels = 2
@@ -541,14 +567,25 @@ class CodecOpusDecoder : WfasPayloadDecoder {
     }
 }
 
-/** Opus encoded by the device's own encoder (Android 10 and later). */
+/**
+ * Opus encoded by the device's own encoder (Android 10 and later), at a
+ * constant bitrate where the encoder takes it: the host brings every packet
+ * to the exact size of AUDIO with the padding of RFC 6716 (section 19.5),
+ * and a packet larger than that size is dropped.
+ */
 @RequiresApi(29)
-class CodecOpusEncoder : WfasPayloadEncoder {
+class CodecOpusEncoder : WfssOpusEncoder {
 
     private var codec: MediaCodec? = null
     private var channels = 2
     private var pts = 0L
     private val info = MediaCodec.BufferInfo()
+
+    // The encoder of the device runs on its own: a packet may come out one
+    // call later, or two at once. They wait here, in order, until encode()
+    // and next() hand them out.
+    private val ready = ArrayDeque<ByteArray>()
+    private var dropped = 0
 
     override fun open(bitrate: Long, channels: Int, lossProtection: Boolean): Boolean {
         close()
@@ -556,11 +593,22 @@ class CodecOpusEncoder : WfasPayloadEncoder {
         return try {
             val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, 48000, this.channels)
             format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate.coerceIn(16_000L, 256_000L).toInt())
-            val made = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
-            made.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            format.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+            var made = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
+            try {
+                made.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            } catch (e: Exception) {
+                // An encoder without CBR: its packets stay under the size of
+                // the bitrate almost always, and the host pads them.
+                runCatching { made.release() }
+                format.removeKey(MediaFormat.KEY_BITRATE_MODE)
+                made = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
+                made.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            }
             made.start()
             codec = made
             pts = 0
+            ready.clear()
             true
         } catch (e: Exception) {
             false
@@ -573,32 +621,71 @@ class CodecOpusEncoder : WfasPayloadEncoder {
         if (pcm.size < count) return 0
         return try {
             val index = active.dequeueInputBuffer(10_000)
-            if (index < 0) return 0
-            val buffer = active.getInputBuffer(index) ?: return 0
-            buffer.clear()
-            buffer.order(ByteOrder.nativeOrder()).asShortBuffer().put(pcm, 0, count)
-            active.queueInputBuffer(index, 0, count * 2, pts, 0)
-            pts += FRAMES * 1_000_000L / 48000
-            var written = 0
+            if (index >= 0) {
+                val buffer = active.getInputBuffer(index)
+                if (buffer != null) {
+                    buffer.clear()
+                    buffer.order(ByteOrder.nativeOrder()).asShortBuffer().put(pcm, 0, count)
+                    active.queueInputBuffer(index, 0, count * 2, pts, 0)
+                    pts += FRAMES * 1_000_000L / 48000
+                } else {
+                    active.queueInputBuffer(index, 0, 0, pts, 0)
+                }
+            }
+            // Everything the encoder has finished, without waiting when a
+            // packet is already there to hand out.
             while (true) {
-                val outIndex = active.dequeueOutputBuffer(info, if (written == 0) 10_000 else 0)
+                val outIndex = active.dequeueOutputBuffer(info, if (ready.isEmpty()) 5_000 else 0)
                 if (outIndex < 0) break
                 val packet = active.getOutputBuffer(outIndex)
                 val config = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
-                if (!config && written == 0 && packet != null && info.size in 1..outLimit && outOffset + info.size <= out.size) {
+                if (!config && packet != null && info.size > 0) {
                     packet.position(info.offset)
-                    packet.get(out, outOffset, info.size)
-                    written = info.size
+                    val bytes = ByteArray(info.size)
+                    packet.get(bytes)
+                    ready.addLast(bytes)
+                    // Never more than a few frames late: older packets go.
+                    while (ready.size > MAX_WAITING) {
+                        ready.removeFirst().fill(0)
+                        dropped++
+                    }
                 }
                 active.releaseOutputBuffer(outIndex, false)
             }
-            written
+            next(out, outOffset, outLimit)
         } catch (e: Exception) {
             0
         }
     }
 
+    /**
+     * One more packet the encoder has already finished, or 0. The caller
+     * takes them all after every frame: a packet left waiting would add
+     * 20 ms of delay to the sound for as long as it runs.
+     */
+    fun next(out: ByteArray, outOffset: Int, outLimit: Int): Int {
+        val next = ready.removeFirstOrNull() ?: return 0
+        if (next.size > outLimit || outOffset + next.size > out.size) {
+            next.fill(0)
+            dropped++
+            return 0
+        }
+        System.arraycopy(next, 0, out, outOffset, next.size)
+        next.fill(0)
+        return next.size
+    }
+
+    /** Packets left out since the last call (too late, or too large): 960 samples each. */
+    fun takeDropped(): Int {
+        val n = dropped
+        dropped = 0
+        return n
+    }
+
     override fun close() {
+        ready.forEach { it.fill(0) }
+        ready.clear()
+        dropped = 0
         val active = codec ?: return
         codec = null
         runCatching { active.stop() }
@@ -607,21 +694,22 @@ class CodecOpusEncoder : WfasPayloadEncoder {
 
     private companion object {
         const val FRAMES = 960
+        const val MAX_WAITING = 4
     }
 }
 
 /**
  * What this device plays, through the screen sharing grant. The recorder
- * exists only between start() and stop(), which the WFAS server calls only
- * while a receiver is being served: nothing is captured while nobody
- * listens. Applications that forbid capture are left out by Android itself.
+ * exists only between start() and stop(), which CastService calls only
+ * while the host asks for sound (an epoch of audio is open): nothing is
+ * captured while nobody listens. Applications that forbid capture are left out by Android itself.
  */
 @RequiresApi(29)
 class PlaybackAudioSource(
     private val projection: MediaProjection,
     private val sampleRate: Int,
     private val channels: Int
-) : WfasAudioSource {
+) : WfssAudioCapture {
 
     private var record: AudioRecord? = null
     private val buffer = ShortArray(960 * 2)
@@ -682,4 +770,40 @@ class PlaybackAudioSource(
         runCatching { active.release() }
         buffer.fill(0)
     }
+}
+
+/** The NAL units of an access unit in Annex B: what the picture side needs to know of them. */
+object AnnexB {
+
+    /** Calls [onNal] with the offset and the size of every NAL unit, start codes left out. */
+    fun forEachNal(au: ByteArray, onNal: (Int, Int) -> Unit) {
+        var start = -1
+        var i = 0
+        while (i + 2 < au.size) {
+            if (au[i].toInt() == 0 && au[i + 1].toInt() == 0 && au[i + 2].toInt() == 1) {
+                if (start >= 0) {
+                    var end = i
+                    while (end > start && au[end - 1].toInt() == 0) end--
+                    if (end > start) onNal(start, end - start)
+                }
+                start = i + 3
+                i += 3
+            } else {
+                i++
+            }
+        }
+        if (start in 0 until au.size) onNal(start, au.size - start)
+    }
+
+    private fun types(au: ByteArray): List<Int> {
+        val out = ArrayList<Int>(4)
+        forEachNal(au) { at, _ -> out.add(au[at].toInt() and 0x1F) }
+        return out
+    }
+
+    /** An IDR picture (H.264 type 5). */
+    fun isKeyframe(au: ByteArray): Boolean = types(au).any { it == 5 }
+
+    /** A sequence parameter set is in the unit (H.264 type 7). */
+    fun hasSps(au: ByteArray): Boolean = types(au).any { it == 7 }
 }

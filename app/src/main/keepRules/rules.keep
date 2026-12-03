@@ -10,3 +10,9 @@
 #-keepclassmembers class fqcn.of.javascript.interface.for.webview {
 #   public *;
 #}
+
+# The JNI functions of native/wfss-host are found by the name of this class
+# and of its methods: they must keep both.
+-keep class com.cuscus.wifiscreenstreaming.core.WfssNative {
+    native <methods>;
+}

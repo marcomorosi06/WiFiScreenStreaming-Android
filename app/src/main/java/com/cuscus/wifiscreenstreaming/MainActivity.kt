@@ -43,50 +43,49 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import com.cuscus.wifiscreenstreaming.core.Lan
-import com.cuscus.wifiscreenstreaming.core.Wfss
 import com.cuscus.wifiscreenstreaming.core.WfssDescriptor
 import com.cuscus.wifiscreenstreaming.core.WfssLog
-import com.cuscus.wifiscreenstreaming.core.WfssProfile
-import com.cuscus.wifiscreenstreaming.core.WfssReceiver
-import com.cuscus.wifiscreenstreaming.core.WfssView
-import com.cuscus.wifiscreenstreaming.core.WssText
+import com.cuscus.wifiscreenstreaming.core.WfssPair
 import com.cuscus.wifiscreenstreaming.input.PhysicalInput
 import com.cuscus.wifiscreenstreaming.input.RemoteControl
+import com.cuscus.wifiscreenstreaming.input.PadSettings
 import com.cuscus.wifiscreenstreaming.ui.CastStats
-import com.cuscus.wifiscreenstreaming.ui.DeviceDialog
+import com.cuscus.wifiscreenstreaming.ui.SOUND_DELAY_DEFAULT
+import com.cuscus.wifiscreenstreaming.ui.ClientPairingDialog
+import com.cuscus.wifiscreenstreaming.ui.CodeEntryDialog
+import com.cuscus.wifiscreenstreaming.ui.ForgetDialog
 import com.cuscus.wifiscreenstreaming.ui.HomeActions
 import com.cuscus.wifiscreenstreaming.ui.HomeScreen
 import com.cuscus.wifiscreenstreaming.ui.HomeState
 import com.cuscus.wifiscreenstreaming.ui.LocalCalmMotion
 import com.cuscus.wifiscreenstreaming.ui.LocalHapticsEnabled
-import com.cuscus.wifiscreenstreaming.ui.Machine
 import com.cuscus.wifiscreenstreaming.ui.Mode
+import com.cuscus.wifiscreenstreaming.ui.PairWay
 import com.cuscus.wifiscreenstreaming.ui.Phase
-import com.cuscus.wifiscreenstreaming.ui.PinDialog
-import com.cuscus.wifiscreenstreaming.ui.RefusalDialog
+import com.cuscus.wifiscreenstreaming.ui.PinEntryDialog
+import com.cuscus.wifiscreenstreaming.ui.QuestionDialog
 import com.cuscus.wifiscreenstreaming.ui.RxStats
-import com.cuscus.wifiscreenstreaming.ui.ViewRefusal
-import com.cuscus.wifiscreenstreaming.ui.SasDialog
 import com.cuscus.wifiscreenstreaming.ui.StageActions
 import com.cuscus.wifiscreenstreaming.ui.StageScreen
 import com.cuscus.wifiscreenstreaming.ui.StatusHaptics
-import com.cuscus.wifiscreenstreaming.ui.WatchDialog
 import com.cuscus.wifiscreenstreaming.ui.theme.WiFiScreenStreamingTheme
+import java.io.File
 
 /*
  * Module: app/shell (Android)
  *
- * The one activity: it draws the screens (ui), receives through Viewer,
- * shares through CastService, and keeps the settings. It holds no session
- * state of its own beyond what the screens show.
+ * The one activity: it draws the screens (ui), watches through Viewer,
+ * shares through CastService, pairs through Protocol, and keeps the
+ * settings. It holds no session state of its own beyond what the screens
+ * show.
  *
  * Privacy rules kept here:
- *  - what is found or typed is kept in memory only; old versions saved
- *    addresses of PCs, and that list is deleted on start;
- *  - the screen of the other device and the pairing PIN never end up in a
- *    screenshot, in the recent apps or in this device's own screen sharing
- *    (FLAG_SECURE and setRecentsScreenshotEnabled);
+ *  - the pairs live only in the archive of WFSS (Protocol); what the
+ *    devices near by show is kept in memory only; the files of the
+ *    previous protocol are erased on start;
+ *  - the screen of the other device, the code and the PIN of a pairing
+ *    never end up in a screenshot, in the recent apps or in this device's
+ *    own screen sharing (FLAG_SECURE and setRecentsScreenshotEnabled);
  *  - touches are ignored while another window covers this one, so an overlay
  *    cannot trick the person into a yes;
  *  - the sharing service starts only from an explicit tap, through Android's
@@ -96,8 +95,7 @@ class MainActivity : ComponentActivity() {
 
     private val state = HomeState()
     private var surfaceView: SurfaceView? = null
-    private var discovery: Discovery? = null
-    private lateinit var trust: Trust
+    private var touchLayer: View? = null
     private lateinit var remote: RemoteControl
     private lateinit var viewer: Viewer
 
@@ -105,20 +103,14 @@ class MainActivity : ComponentActivity() {
     @Volatile
     private var gone = false
 
-    private val lastSighted = HashMap<String, Long>()
-    private var seenPairings = -1
-    private val sweeper = android.os.Handler(android.os.Looper.getMainLooper())
+    private val ticker = android.os.Handler(android.os.Looper.getMainLooper())
 
-    private val sweep = object : Runnable {
+    private val tick = object : Runnable {
         override fun run() {
             if (gone) return
-            if (state.phase != Phase.Live && state.phase != Phase.Linking) {
-                // What stopped announcing itself is gone from the list, unless typed by hand.
-                val now = System.currentTimeMillis()
-                state.machines.removeAll { !it.remembered && now - (lastSighted[it.address] ?: 0L) > STALE_MS }
-                discovery?.refresh()
-            }
-            sweeper.postDelayed(this, REDISCOVER_MS)
+            Protocol.tick()
+            sync()
+            ticker.postDelayed(this, TICK_MS)
         }
     }
 
@@ -127,8 +119,8 @@ class MainActivity : ComponentActivity() {
     private val surfaceLock = java.lang.Object()
     private var surface: Surface? = null
 
-    // Only this instance's listener is ever removed by this instance.
-    private val castListener: () -> Unit = { runOnUiThread { if (!gone) syncCast() } }
+    // Only this instance's listeners are ever removed by this instance.
+    private val listener: () -> Unit = { runOnUiThread { if (!gone) sync() } }
 
     private val askScreen = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val data = result.data
@@ -159,15 +151,18 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
         goFullScreen()
 
-        trust = Trust(this)
         remote = RemoteControl(this, state) { message -> status(message) }
-        viewer = Viewer(trust, { liveSurface() ?: awaitSurface(3_000) }, viewerUi, WifiAwake(this, "watch"))
+        viewer = Viewer({ liveSurface() ?: awaitSurface(3_000) }, viewerUi, WifiAwake(this, "watch"))
 
-        forgetOldAddresses()
+        forgetPreviousProtocol()
+        // A volume silenced by a sharing that ended with the process comes back.
+        if (!Cast.running) LocalMute.restoreAfterCrash(this)
         loadSettings()
-        refreshStored()
-        Cast.listener = castListener
-        syncCast()
+        Protocol.listener = listener
+        Cast.listener = listener
+        Protocol.onGuestPaired = { pair -> if (!gone) Protocol.pairs.firstOrNull { it.id == pair }?.let { watch(it) } }
+        Protocol.start(this)
+        sync()
         // Opened while this screen is being shared: the sending half is what matters.
         if (state.castRunning) state.mode = Mode.Send
 
@@ -190,39 +185,47 @@ class MainActivity : ComponentActivity() {
                     ) { live ->
                         if (live) StageScreen(state, stage()) else HomeScreen(state, home())
                     }
-                    state.pinAsk?.let { ask -> PinDialog(ask) { state.pinAsk = null } }
-                    state.sasAsk?.let { ask -> SasDialog(ask) { state.sasAsk = null } }
-                    state.watchAsk?.let { request ->
-                        WatchDialog(request) { allow ->
-                            Cast.answerWatch(request.id, allow)
-                            state.watchAsk = null
-                        }
-                    }
-                    state.viewRefusal?.let { refusal ->
-                        RefusalDialog(
-                            refusal,
-                            onClose = { state.viewRefusal = null },
-                            onPair = {
-                                state.viewRefusal = null
-                                start(refusal.machine, Viewer.Intent.PAIR)
-                            },
-                            onWatch = {
-                                state.viewRefusal = null
-                                start(refusal.machine, Viewer.Intent.UNVERIFIED)
-                            }
-                        )
-                    }
-                    state.deviceAsk?.let { request ->
-                        DeviceDialog(request) { allow ->
-                            Cast.answerDevice(request.id, allow)
-                            state.deviceAsk = null
-                        }
-                    }
+                    Dialogs()
                 }
             }
         }
         // An overlay drawn by another application cannot tap through to a question here.
         window.decorView.filterTouchesWhenObscured = true
+    }
+
+    /** What asks the person something, over every screen; one at a time, the question of the host first. */
+    @androidx.compose.runtime.Composable
+    private fun Dialogs() {
+        val asked = state.question
+        val pairing = state.clientPairing
+        val forget = state.forgetAsked
+        when {
+            asked != null -> QuestionDialog(asked) { yes -> Protocol.answer(asked, yes) }
+            pairing != null -> ClientPairingDialog(
+                pairing,
+                onSame = { same -> Protocol.confirmPairCode(same) },
+                onClose = { Protocol.cancelClientPairing() }
+            )
+            state.pairWay == PairWay.Code -> CodeEntryDialog(
+                onPair = { code, guest ->
+                    state.pairWay = null
+                    Protocol.pairWithCode(code, guest)
+                },
+                onClose = { state.pairWay = null }
+            )
+            state.pairWay == PairWay.Pin -> PinEntryDialog(
+                state.beacons,
+                onPair = { beacon, pin, guest ->
+                    state.pairWay = null
+                    Protocol.pairWithPin(beacon, pin, guest)
+                },
+                onClose = {
+                    state.pairWay = null
+                    Protocol.stopBeacons()
+                }
+            )
+            forget != null -> ForgetDialog(state.pairs.firstOrNull { it.id == forget }) { remove -> Protocol.answerForget(forget, remove) }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -231,16 +234,38 @@ class MainActivity : ComponentActivity() {
 
     private fun preferences() = getSharedPreferences("wss", MODE_PRIVATE)
 
-    /** Older versions kept the addresses of the PCs they connected to: that list is removed. */
-    private fun forgetOldAddresses() {
+    /**
+     * The previous protocol (WSS and WFAS v2) kept an identity key, the
+     * paired devices and some settings that mean nothing to WFSS: they are
+     * erased, and every device pairs again.
+     */
+    private fun forgetPreviousProtocol() {
         val p = preferences()
-        if (p.contains("saved")) p.edit().remove("saved").apply()
+        // "trackpad": the pointer mode of before the trackpad settings (now "pad.mode").
+        val old = listOf("saved", "txWatch", "txPort", "txSoundOpen", "txHevc", "txProfile", "neverCompress", "rxProfile", "controlOnly", "trackpad")
+        if (old.any { p.contains(it) }) {
+            val edit = p.edit()
+            old.forEach { edit.remove(it) }
+            edit.apply()
+        }
+        val dir = File(filesDir, "wss")
+        val files = dir.listFiles()?.toList() ?: emptyList()
+        if (files.isNotEmpty() || dir.exists()) {
+            for (f in files) {
+                runCatching { ArchiveKey.overwrite(f) }
+                runCatching { f.delete() }
+            }
+            runCatching { dir.delete() }
+            runCatching {
+                java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry("wss-identity-wrap")
+            }
+            if (files.isNotEmpty()) Protocol.say("the files of the previous protocol were deleted: pair your devices again")
+        }
     }
 
     private fun loadSettings() {
         val p = preferences()
         state.wantsInput = p.getBoolean("input", false)
-        state.controlOnly = p.getBoolean("controlOnly", false)
         state.dynamicColour = p.getBoolean("dynamicColour", true)
         state.debug = p.getBoolean("debug", false)
         state.techLog = p.getBoolean(TechLog.PREFERENCE, false)
@@ -251,40 +276,82 @@ class MainActivity : ComponentActivity() {
         state.barX = p.getFloat("barX", 0.04f)
         state.barY = p.getFloat("barY", 0.94f)
         state.sound = p.getBoolean("sound", true)
-        state.neverCompress = p.getBoolean("neverCompress", false)
-        state.rxProfile = p.getString("rxProfile", "")?.takeIf { key -> key.isEmpty() || WfssProfile.entries.any { it.key == key } } ?: ""
-        state.deviceName = WssText.clean(p.getString("name", ""))
-        state.txWatch = p.getString("txWatch", "ask")?.takeIf { it in listOf("ask", "paired", "open") } ?: "ask"
+        state.soundDelay = p.getInt("soundDelay", SOUND_DELAY_DEFAULT).coerceIn(20, 500)
+        state.pad = PadSettings.load(p)
+        state.deviceName = Protocol.cleanName(p.getString("name", "") ?: "")
         state.txSound = p.getBoolean("txSound", false)
-        state.txSoundOpen = p.getBoolean("txSoundOpen", false)
-        state.txHevc = p.getBoolean("txHevc", false)
-        state.txProfile = WfssProfile.named(p.getString("txProfile", null)).key
-        state.txPort = p.getInt("txPort", 5000).coerceIn(1024, 65535)
+        state.muteWhileSending = p.getBoolean("muteWhileSending", true)
+    }
+
+    /** The noes of control of each pair, as seen from here (elapsedRealtime, ms): section 31.4. */
+    private val controlNoes = HashMap<Int, MutableList<Long>>()
+
+    /** Until when each pair most likely refuses the requests of control of this device. */
+    private val controlPause = HashMap<Int, Long>()
+
+    /**
+     * The answer to a request of control, in words, after the request stops
+     * waiting. A no (or no answer in 30 s, three wrong codes, a request
+     * withdrawn) makes the other device refuse the requests of this pair for
+     * 60 s, or 10 minutes after three in 10 minutes (section 31.4); an answer
+     * that comes at once is that pause, or a condition that fails there, and
+     * is not itself a no.
+     */
+    private fun controlAnswer(answer: Int, waited: Long, now: Long): String? {
+        val name = state.current?.name?.ifEmpty { null } ?: "the other device"
+        val pair = state.current?.id ?: return null
+        fun no(): Boolean {
+            val noes = controlNoes.getOrPut(pair) { mutableListOf() }
+            noes.removeAll { now - it > 600_000L }
+            noes.add(now)
+            val long = noes.size >= 3
+            val until = maxOf(controlPause[pair] ?: 0L, now + if (long) 600_000L else 60_000L)
+            controlPause[pair] = until
+            state.controlPauseUntil = until
+            return long
+        }
+        return when (answer) {
+            1 -> null
+            0 -> {
+                val long = no()
+                "Request cancelled. It counts as a no: $name refuses the requests of this device for " +
+                    (if (long) "10 minutes." else "60 s.")
+            }
+            2 -> if (waited < 1_500L) {
+                "$name said no at once. After a no, or a code not typed within 30 s, it refuses the requests of this " +
+                    "device for 60 s (10 minutes after three); or control cannot be granted there right now. On $name, " +
+                    "the page of this device has \"accept the requests again\"."
+            } else {
+                val long = no()
+                "No yes on $name: a no, no code typed within 30 s, or three wrong codes. It refuses the requests of " +
+                    "this device for " + (if (long) "10 minutes." else "60 s.")
+            }
+            5 -> "The screen of $name is locked: unlock it, then ask again."
+            7 -> "Control of $name is off for this device."
+            8 -> "Someone else controls $name, or is asking."
+            9 -> "Control cannot be granted on $name right now (link too slow, or its screens changed). Ask again."
+            else -> "No control: $answer."
+        }
     }
 
     private fun setting(key: String, value: Any) {
         val edit = preferences().edit()
         when (key) {
             "sound" -> (value as Boolean).also { state.sound = it; edit.putBoolean(key, it) }
-            "neverCompress" -> (value as Boolean).also { state.neverCompress = it; edit.putBoolean(key, it) }
-            "rxProfile" -> (value as String).also { state.rxProfile = it; edit.putString(key, it) }
-            "name" -> WssText.clean(value as String).also { state.deviceName = it; edit.putString(key, it) }
-            "txWatch" -> (value as String).also { state.txWatch = it; edit.putString(key, it) }
-            "txSound" -> (value as Boolean).also { on ->
-                state.txSound = on
-                edit.putBoolean(key, on)
-                if (!on) {
-                    state.txSoundOpen = false
-                    edit.putBoolean("txSoundOpen", false)
-                }
+            "soundDelay" -> (value as Int).coerceIn(20, 500).also { state.soundDelay = it; edit.putInt(key, it) }
+            "pad" -> (value as PadSettings).also {
+                state.pad = it
+                it.save(edit)
+                remote.settingsChanged()
             }
-            "txSoundOpen" -> (value as Boolean).also { state.txSoundOpen = it; edit.putBoolean(key, it) }
-            "txHevc" -> (value as Boolean).also { state.txHevc = it; edit.putBoolean(key, it) }
-            "txProfile" -> (value as String).also { state.txProfile = it; edit.putString(key, it) }
+            "name" -> Protocol.cleanName(value as String).also { state.deviceName = it; edit.putString(key, it) }
+            "txSound" -> (value as Boolean).also { state.txSound = it; edit.putBoolean(key, it) }
+            "muteWhileSending" -> (value as Boolean).also { state.muteWhileSending = it; edit.putBoolean(key, it) }
             "calmMotion" -> (value as Boolean).also { state.calmMotion = it; edit.putBoolean(key, it) }
             else -> return
         }
         edit.apply()
+        if (key == "name") Protocol.nameChanged()
     }
 
     /** Android's animations turned off (developer options or accessibility): calm motion follows. */
@@ -292,22 +359,15 @@ class MainActivity : ComponentActivity() {
         android.provider.Settings.Global.getFloat(contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
     }.getOrDefault(false)
 
-    private fun refreshStored() {
-        state.stored = trust.stored()
-        val (watching, watched) = trust.pairedOnDisk()
-        state.pairedTransmitters = watching
-        state.pairedReceivers = watched
-    }
-
-    /** Removes the key of this device, every pairing and the settings. */
+    /** Removes every pair, the key of the archive and the settings. */
     private fun eraseAll() {
         viewer.stop()
         CastService.stop(this)
-        trust.eraseAll()
+        val clean = Protocol.eraseEverything(this)
         preferences().edit().clear().apply()
         loadSettings()
-        refreshStored()
-        status("everything this application had stored was deleted")
+        sync()
+        status(if (clean) "everything this application had stored was deleted" else "some files could not be deleted")
     }
 
     // ------------------------------------------------------------------
@@ -315,36 +375,18 @@ class MainActivity : ComponentActivity() {
     // ------------------------------------------------------------------
 
     private fun home(): HomeActions = HomeActions(
-        look = { watchNetwork() },
-        link = { machine -> start(machine) },
-        forget = { machine -> state.machines.removeAll { it.address == machine.address } },
-        manual = { open -> state.manualOpen = open },
-        manualGo = {
-            val host = state.manualHost.trim()
-            // Only numeric addresses of the local network: a name is never looked up.
-            if (Lan.parse(host) == null || !Lan.isLocal(Lan.parse(host))) {
-                status("\"$host\" is not a numeric address of the local network")
-            } else {
-                val port = state.manualPort.toIntOrNull()?.coerceIn(1, 65535) ?: 5000
-                val machine = Machine(host, host, port, remembered = true)
-                if (state.machines.none { it.address == machine.address }) state.machines.add(machine)
-                state.manualOpen = false
-                start(machine)
-            }
+        watch = { pair -> watch(pair) },
+        pairWay = { way ->
+            state.pairWay = way
+            if (way == PairWay.Pin) Protocol.startBeacons() else Protocol.stopBeacons()
         },
+        pairWithCode = { code, guest -> Protocol.pairWithCode(code, guest) },
+        pairWithPin = { beacon, pin, guest -> Protocol.pairWithPin(beacon, pin, guest) },
+        confirmPairCode = { same -> Protocol.confirmPairCode(same) },
+        cancelPairing = { Protocol.cancelClientPairing() },
         wantsInput = { wanted ->
             state.wantsInput = wanted
-            val edit = preferences().edit().putBoolean("input", wanted)
-            if (!wanted) {
-                state.controlOnly = false
-                edit.putBoolean("controlOnly", false)
-                remote.detach()
-            }
-            edit.apply()
-        },
-        controlOnly = { only ->
-            state.controlOnly = only
-            preferences().edit().putBoolean("controlOnly", only).apply()
+            preferences().edit().putBoolean("input", wanted).apply()
         },
         settings = { open ->
             if (open) refreshStored()
@@ -369,14 +411,13 @@ class MainActivity : ComponentActivity() {
         },
         share = { share() },
         stopShare = { CastService.stop(this) },
-        openPairing = {
-            Cast.openPairing()
-            syncCast()
-        },
-        closePairing = {
-            Cast.closePairing()
-            syncCast()
-        },
+        openPairing = { pin -> Protocol.openPairing(pin) },
+        closePairing = { Protocol.closePairing() },
+        kick = { viewer -> Protocol.kick(viewer) },
+        reaccept = { pair -> Protocol.reaccept(pair) },
+        rename = { pair, name -> Protocol.rename(pair, name) },
+        remove = { pair -> Protocol.remove(pair) },
+        screenPermission = { pair, value -> Protocol.setScreenPermission(pair, value) },
         setting = { key, value -> setting(key, value) },
         eraseAll = { eraseAll() }
     )
@@ -389,14 +430,25 @@ class MainActivity : ComponentActivity() {
         barMoved = { x, y -> preferences().edit().putFloat("barX", x).putFloat("barY", y).apply() },
         surfaceReady = { view -> adopt(view) },
         padReady = { view -> adopt(view) },
+        touchReady = { view -> adoptTouch(view) },
+        keyTap = { vk -> remote.keyWithModifiers(vk) },
+        toggleModifier = { vk -> remote.toggleModifier(vk) },
+        shortcut = { kind -> remote.shortcut(kind) },
+        zoomReset = { remote.zoomReset() },
         surfaceChanged = { holder -> publish(holder?.surface) },
         surfaceGone = { holder -> withdraw(holder.surface) },
         sinkReady = { view -> remote.useSink(view) },
         mute = { on ->
             state.muted = on
             viewer.mute(on)
-        }
+        },
+        askControl = { viewer.requestControl() },
+        releaseControl = { viewer.releaseControl() }
     )
+
+    private fun refreshStored() {
+        state.stored = Protocol.storedFiles(this)
+    }
 
     // ------------------------------------------------------------------
     // Sharing this screen
@@ -420,38 +472,37 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Copies what the sharing service shows, on the main thread. */
-    private fun syncCast() {
+    /** Copies what the host and the sharing service show, on the main thread. */
+    private fun sync() {
+        state.protocolError = Protocol.error
+        state.protocolReady = Protocol.ready
+        state.pairs = Protocol.pairs
+        state.current = state.current?.let { c -> Protocol.pairs.firstOrNull { it.id == c.id } ?: c }
+        state.forgetAsked = Protocol.forgetAsked
+        state.beacons = Protocol.beacons
+        state.clientPairing = Protocol.clientPairing
+        state.window = Protocol.window
+        state.question = Protocol.question
+        state.viewers = Protocol.viewers
+        state.paused = Protocol.paused
         state.castRunning = Cast.running
-        state.castAddresses = Cast.addresses
-        state.castPort = Cast.port
-        state.castViewer = Cast.viewer
-        state.castViewerVerified = Cast.viewerVerified
+        state.castAddresses = Protocol.addresses()
         state.castNote = Cast.note
-        state.castPin = Cast.pairingPin
-        state.castPinClosesAt = if (Cast.pairingPin != null) Cast.pairingClosesAt else 0L
-        state.castSas = Cast.pairingSas
-        state.castLive = Cast.live?.let { l ->
-            CastStats(l.width, l.height, l.fps, Wfss.codecName(l.codec), l.sentBps / 1_000_000.0, l.rttMs, l.starved)
-        }
-        state.watchAsk = Cast.watchRequest
-        state.deviceAsk = Cast.deviceRequest
-        // The service stored a pairing: the lists on disk changed.
-        if (Cast.pairings != seenPairings) {
-            seenPairings = Cast.pairings
-            refreshStored()
-        }
+        state.castLive = Cast.stats?.let { CastStats(it.width, it.height, it.fps, it.mbps) }
+        if (state.phase != Phase.Live) state.note = Protocol.note.ifEmpty { state.note }
         protect()
     }
 
     /**
      * Nothing secret ends up in a screenshot or in this device's own screen
-     * sharing: the pairing PIN while it is shown, and the other device's
+     * sharing: the code or the PIN while a pairing window is open, the
+     * digits of a pairing, the question of the host, and the other device's
      * screen while it is watched (from Android 13 the recent apps are
      * covered by setRecentsScreenshotEnabled instead).
      */
     private fun protect() {
-        val secure = state.castPin != null || state.phase == Phase.Live
+        val secure = state.window != null || state.clientPairing != null || state.question != null ||
+            state.pairWay != null || state.phase == Phase.Live
         if (secure) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         } else {
@@ -464,138 +515,127 @@ class MainActivity : ComponentActivity() {
     // ------------------------------------------------------------------
 
     private val viewerUi = object : Viewer.Ui {
-        override fun note(text: String) = status(text)
+        override fun status(text: String) = runOnUiThread { if (!gone) state.note = text }
 
-        override fun audio(text: String) = runOnUiThread { if (!gone) state.audio = text.ifBlank { null } }
+        override fun note(text: String) {
+            Protocol.say(text)
+            runOnUiThread { if (!gone) state.audio = text.takeIf { it.startsWith("sound") } ?: state.audio }
+        }
 
-        override fun askPin(): String? = remote.askPin()
-
-        override fun confirmSas(sas: String): Boolean = remote.confirmSas(sas)
-
-        override fun opened(name: String, verified: Boolean, sas: String, picture: Boolean, refusal: String?, session: WfssReceiver) {
-            runOnUiThread {
-                if (gone) return@runOnUiThread
-                state.phase = Phase.Live
-                state.verified = verified
-                state.sas = if (verified) null else sas
-                state.refusal = refusal
-                state.padOnly = !picture
-                if (!picture) {
-                    state.video = null
-                    state.geometry = null
-                }
-                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                protect()
-                goFullScreen()
+        override fun opened(waiting: Boolean, controlPossible: Boolean) = runOnUiThread {
+            if (gone) return@runOnUiThread
+            state.controlPossible = controlPossible
+            if (waiting) {
+                state.phase = Phase.Linking
+                return@runOnUiThread
             }
-            // Control only on a verified session the transmitter granted it to.
-            if (verified && session.inputGranted) remote.attach(session) else remote.detach()
+            state.phase = Phase.Live
+            state.audio = if (state.sound) "sound: encrypted, from the other device" else null
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            protect()
+            goFullScreen()
         }
 
         override fun shape(shape: WfssDescriptor) = runOnUiThread {
-            if (!gone) state.video = shape.width to shape.height
+            if (gone) return@runOnUiThread
+            state.video = shape.width to shape.height
+            // The buffer keeps the size of the picture; the zoom of the stage scales it, not the decoder.
+            surfaceView?.holder?.setFixedSize(shape.width, shape.height)
+            remote.pictureChanged()
         }
 
-        override fun view(snapshot: WfssView) = runOnUiThread {
-            if (gone) return@runOnUiThread
-            val s = snapshot.state
-            state.rxStats = RxStats(
-                fps = snapshot.shownFps.toInt(),
-                mbps = snapshot.receivedBps / 1_000_000.0,
-                rttMs = s?.let { it.rttUs / 1000 },
-                lossPercent = (s?.lossPermille ?: 0) / 10.0,
-                behindMs = snapshot.decoderBehindMs,
-                frozen = snapshot.frozen,
-                starved = s?.starved == true,
-                paused = s?.paused == true
-            )
-            state.stats = buildString {
-                append("%.0f fps".format(snapshot.shownFps))
-                append("  %.1f Mbps".format(snapshot.receivedBps / 1_000_000.0))
-                if (s != null) {
-                    append("  rtt ${s.rttUs / 1000} ms")
-                    if (s.lossPermille > 0) append("  loss %.1f%%".format(s.lossPermille / 10.0))
-                    if (s.starved) append("  network too slow")
-                    if (s.paused) append("  paused by the transmitter")
+        override fun control(state: Int, code: Int?, asking: Boolean) {
+            runOnUiThread {
+                if (gone) return@runOnUiThread
+                val s = this@MainActivity.state
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (asking && !s.controlAsking) {
+                    s.controlAskedAt = now
+                    s.controlNote = null
                 }
-                if (snapshot.lostFrames > 0) append("  ${snapshot.lostFrames} lost")
-                if (snapshot.decoderBehindMs > 40) append("  decoder ${snapshot.decoderBehindMs} ms behind")
-                if (snapshot.frozen) append("  waiting for a clean frame")
+                if (s.controlAsking && !asking) s.controlNote = controlAnswer(state, now - s.controlAskedAt, now)
+                if (state == 1) s.controlNote = null
+                this@MainActivity.state.controlState = state
+                this@MainActivity.state.controlCode = code
+                this@MainActivity.state.controlAsking = asking
+            }
+            // The input goes out only while control is granted (state 1).
+            if (state == 1) {
+                if (!remote.active) remote.attach { message -> viewer.input(message) }
+            } else {
+                remote.detach()
             }
         }
 
-        override fun profile(profile: WfssProfile) = Unit
+        override fun videoLate(late: Boolean) {
+            runOnUiThread { if (!gone) state.videoLate = late }
+        }
 
-        override fun paired() = runOnUiThread { if (!gone) refreshStored() }
+        override fun noPicture(why: String) {
+            Protocol.say(why)
+            runOnUiThread { if (!gone) state.noPicture = why }
+        }
 
-        override fun refused(why: String, fingerprint: String?, suspicious: Boolean) = runOnUiThread {
+        override fun quality(level: Int, lossPermille: Int, rttMs: Int) = runOnUiThread {
             if (gone) return@runOnUiThread
-            val machine = state.current ?: return@runOnUiThread
-            state.viewRefusal = ViewRefusal(machine, why, fingerprint, suspicious)
+            state.rxStats = RxStats(level, lossPermille / 10.0, rttMs)
+            state.stats = "rtt $rttMs ms  loss %.1f%%".format(lossPermille / 10.0)
         }
 
         override fun closed(lost: Boolean, reason: String) {
             remote.detach()
             runOnUiThread {
                 if (gone) return@runOnUiThread
-                // A question still open belongs to the session that just ended.
-                state.pinAsk?.finish(null)
-                state.sasAsk?.finish(false)
-                state.pinAsk = null
-                state.sasAsk = null
                 // What happened stays on screen until the next attempt.
                 state.phase = when {
                     state.phase == Phase.Live -> if (lost) Phase.Lost else Phase.Closed
+                    reason.contains("refused") || reason.contains("said no") || reason.contains("does not allow") -> Phase.Refused
                     lost -> Phase.Failed
-                    state.viewRefusal != null -> Phase.Refused
                     else -> Phase.Idle
                 }
                 state.video = null
                 state.stats = null
                 state.rxStats = null
                 state.muted = false
-                state.padOnly = false
-                state.verified = false
-                state.sas = null
+                state.audio = null
+                state.controlPossible = false
+                state.controlState = 0
+                state.controlCode = null
+                state.controlAsking = false
+                state.controlNote = null
+                state.noPicture = null
+                state.videoLate = false
+                state.zoom = 1f
+                state.panX = 0f
+                state.panY = 0f
                 if (reason.isNotBlank()) state.note = reason
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 protect()
                 goFullScreen()
-                runCatching { watchNetwork() }
             }
         }
     }
 
-    private fun start(machine: Machine, intent: Viewer.Intent = Viewer.Intent.PAIRED) {
-        state.viewRefusal = null
+    private fun watch(pair: WfssPair) {
         if (viewer.isRunning) {
             stopViewing()
             return
         }
-        restNetwork()
-        state.current = machine
-        state.phase = Phase.Linking
-        status("connecting to ${machine.host}:${machine.port}")
         val display = runCatching { resources.displayMetrics }.getOrNull()
-        val longest = display?.let { maxOf(it.widthPixels, it.heightPixels) } ?: 0
-        viewer.start(
-            machine.host,
-            machine.port,
-            Viewer.Wishes(
-                name = state.deviceName.ifBlank { WssText.clean(Build.MODEL ?: "").ifBlank { "Android" } },
-                intent = intent,
-                // A typed address has no name to compare with the paired transmitters.
-                listedAs = machine.name.takeIf { it != machine.host },
-                control = state.wantsInput,
-                controlOnly = state.wantsInput && state.controlOnly,
-                sound = state.sound,
-                neverCompress = state.neverCompress,
-                profile = state.rxProfile.takeIf { it.isNotEmpty() }?.let { WfssProfile.named(it) },
-                maxWidth = longest,
-                maxHeight = longest,
-                maxFps = 0
-            )
-        )
+        val longest = display?.let { maxOf(it.widthPixels, it.heightPixels) } ?: 1920
+        state.current = pair
+        state.controlNote = null
+        state.zoom = 1f
+        state.panX = 0f
+        state.panY = 0f
+        state.controlPauseUntil = controlPause[pair.id] ?: 0L
+        state.noPicture = null
+        if (!viewer.start(pair.id, Viewer.Wishes(sound = state.sound, control = state.wantsInput, maxWidth = longest, maxHeight = longest, soundDelay = state.soundDelay))) {
+            status("watching needs WFSS: ${Protocol.error ?: "not ready"}")
+            return
+        }
+        state.phase = Phase.Looking
+        status("looking for ${pair.name.ifEmpty { "the device" }} on this network")
     }
 
     private fun stopViewing() {
@@ -618,7 +658,26 @@ class MainActivity : ComponentActivity() {
                 remote.onTouch(target, event)
             } else {
                 if (event.actionMasked == MotionEvent.ACTION_UP) {
-                    if (remote.expected) remote.explainDead()
+                    if (state.controlPossible && !state.controlling) remote.explainDead()
+                    target.performClick()
+                }
+                true
+            }
+        }
+    }
+
+    /** The touch surface over the picture: the trackpad, a mouse, and the explanation while only watching. */
+    private fun adoptTouch(view: View) {
+        touchLayer = view
+        remote.useLayer(view)
+        view.setOnGenericMotionListener { target, event -> remote.active && remote.onGeneric(target, event) }
+        view.setOnTouchListener { target, event ->
+            if (remote.active) {
+                remote.onTouch(target, event)
+            } else {
+                remote.onWatchTouch(event)
+                if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    if (state.controlPossible && !state.controlling && state.zoom <= 1f) remote.explainDead()
                     target.performClick()
                 }
                 true
@@ -632,11 +691,13 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
-        val view = surfaceView
+        val view = touchLayer
         if (::remote.isInitialized && view != null && remote.active && PhysicalInput.fromMouse(event)) {
             val copy = MotionEvent.obtain(event)
             try {
-                copy.offsetLocation(-view.left.toFloat(), -view.top.toFloat())
+                val at = IntArray(2)
+                view.getLocationInWindow(at)
+                copy.offsetLocation(-at[0].toFloat(), -at[1].toFloat())
                 if (remote.onGeneric(view, copy)) return true
             } finally {
                 copy.recycle()
@@ -658,8 +719,7 @@ class MainActivity : ComponentActivity() {
      * A surface is going away. Only that one is forgotten: when a new one
      * came first, it stays. The decoder stops drawing at once, as Android
      * wants before surfaceDestroyed returns, and opens again on the live
-     * surface at the next keyframe. The same Surface object comes back
-     * after a destroy: the decoder is told it is not the same window.
+     * surface at the next keyframe.
      */
     private fun withdraw(gone: Surface?) {
         val forgotten = synchronized(surfaceLock) {
@@ -706,53 +766,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // ------------------------------------------------------------------
-    // Finding transmitters: only while the application is in front
-    // ------------------------------------------------------------------
-
-    private fun watchNetwork() {
-        if (gone) return
-        sweeper.removeCallbacks(sweep)
-        sweeper.postDelayed(sweep, REDISCOVER_MS)
-        if (discovery != null) return
-        val instance = Discovery(
-            this,
-            onFound = { found -> runOnUiThread { if (!gone) sighted(found) } },
-            onLost = { key -> runOnUiThread { if (!gone) vanished(key) } },
-            onStatus = { message -> status(message) }
-        )
-        discovery = instance
-        runCatching { instance.start() }
-    }
-
-    private fun restNetwork() {
-        sweeper.removeCallbacks(sweep)
-        runCatching { discovery?.stop() }
-        discovery = null
-        if (state.phase == Phase.Looking) state.phase = Phase.Idle
-    }
-
-    private fun sighted(found: Found) {
-        val address = "${found.host}:${found.port}"
-        lastSighted[address] = System.currentTimeMillis()
-        val fresh = Machine(name = found.name, host = found.host, port = found.port, online = true)
-        val known = state.machines.indexOfFirst { it.address == address }
-        if (known >= 0) {
-            state.machines[known] = fresh.copy(remembered = state.machines[known].remembered)
-        } else if (state.machines.size < MAX_MACHINES) {
-            state.machines.add(fresh)
-        }
-        if (state.phase == Phase.Looking) state.phase = Phase.Idle
-    }
-
-    private fun vanished(address: String) {
-        lastSighted.remove(address)
-        val index = state.machines.indexOfFirst { it.address == address }
-        if (index < 0) return
-        val machine = state.machines[index]
-        if (machine.remembered) state.machines[index] = machine.copy(online = false) else state.machines.removeAt(index)
-    }
-
     private fun status(text: String) = runOnUiThread { if (!gone) state.note = text }
 
     // ------------------------------------------------------------------
@@ -762,13 +775,20 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         state.systemCalm = animationsOff()
-        if (!viewer.isRunning) runCatching { watchNetwork() }
-        syncCast()
+        Protocol.refreshLinks()
+        sync()
+        ticker.removeCallbacks(tick)
+        ticker.postDelayed(tick, TICK_MS)
     }
 
     override fun onStop() {
         super.onStop()
-        restNetwork()
+        ticker.removeCallbacks(tick)
+        // The devices that show a PIN are listened to only while the person looks for one.
+        if (state.pairWay == PairWay.Pin) {
+            state.pairWay = null
+            Protocol.stopBeacons()
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -778,21 +798,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         gone = true
-        if (Cast.listener === castListener) Cast.listener = null
+        if (Protocol.listener === listener) Protocol.listener = null
+        if (Cast.listener === listener) Cast.listener = null
+        Protocol.onGuestPaired = null
         viewer.stop()
         remote.detach()
-        sweeper.removeCallbacksAndMessages(null)
-        runCatching { discovery?.stop() }
-        discovery = null
-        // Found and typed transmitters are not kept: the list goes with the activity.
-        state.machines.clear()
-        lastSighted.clear()
+        ticker.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
     private companion object {
-        const val REDISCOVER_MS = 12_000L
-        const val STALE_MS = 30_000L
-        const val MAX_MACHINES = 64
+        const val TICK_MS = 1_000L
     }
 }

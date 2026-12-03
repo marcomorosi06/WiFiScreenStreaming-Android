@@ -40,21 +40,14 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Lan
-import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.Surface
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -62,11 +55,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cuscus.wifiscreenstreaming.core.WfssBeacon
+import com.cuscus.wifiscreenstreaming.core.WfssPair
+import com.cuscus.wifiscreenstreaming.core.WfssViewer
 import com.cuscus.wifiscreenstreaming.ui.theme.WiFiScreenStreamingTheme
 
 /*
@@ -79,23 +74,30 @@ import com.cuscus.wifiscreenstreaming.ui.theme.WiFiScreenStreamingTheme
  */
 
 class HomeActions(
-    val look: () -> Unit = {},
-    val link: (Machine) -> Unit = {},
-    val forget: (Machine) -> Unit = {},
-    val manual: (Boolean) -> Unit = {},
-    val manualGo: () -> Unit = {},
+    // Watching another device (R).
+    val watch: (WfssPair) -> Unit = {},
+    val pairWay: (PairWay?) -> Unit = {},
+    val pairWithCode: (String, Boolean) -> Unit = { _, _ -> },
+    val pairWithPin: (WfssBeacon, String, Boolean) -> Unit = { _, _, _ -> },
+    val confirmPairCode: (Boolean) -> Unit = {},
+    val cancelPairing: () -> Unit = {},
     val wantsInput: (Boolean) -> Unit = {},
-    val controlOnly: (Boolean) -> Unit = {},
     val settings: (Boolean) -> Unit = {},
     val dynamicColour: (Boolean) -> Unit = {},
     val debug: (Boolean) -> Unit = {},
     val techLog: (Boolean) -> Unit = {},
     val haptics: (Boolean) -> Unit = {},
-    // Sharing this screen.
+    // Sharing this screen (T).
     val share: () -> Unit = {},
     val stopShare: () -> Unit = {},
-    val openPairing: () -> Unit = {},
+    val openPairing: (Boolean) -> Unit = {},
     val closePairing: () -> Unit = {},
+    val kick: (WfssViewer) -> Unit = {},
+    val reaccept: (Int) -> Unit = {},
+    // The pairs.
+    val rename: (WfssPair, String) -> Unit = { _, _ -> },
+    val remove: (WfssPair) -> Unit = {},
+    val screenPermission: (WfssPair, Int) -> Unit = { _, _ -> },
     /** A setting by its key, written to the settings and to the state at once. */
     val setting: (String, Any) -> Unit = { _, _ -> },
     val eraseAll: () -> Unit = {}
@@ -129,8 +131,6 @@ fun HomeScreen(state: HomeState, actions: HomeActions) {
             if (settings) SettingsScreen(state, actions) else Home(state, actions)
         }
     }
-
-    if (state.manualOpen) ManualSheet(state, actions)
 }
 
 @Composable
@@ -177,9 +177,10 @@ private fun Home(state: HomeState, actions: HomeActions) {
 
 /** The line under the headline on the send side. */
 private fun sendNote(state: HomeState): String = when {
-    !state.castRunning -> "Show this screen on a PC or another device of the local network."
-    state.castViewer != null -> if (state.castViewerVerified) "A paired device. It can watch, nothing else." else "Not paired: it can watch, nothing else."
-    else -> state.castAddresses.firstOrNull()?.let { "Reachable at $it:${state.castPort}" } ?: "No local network right now"
+    !state.castRunning -> "Show this screen on a paired PC or device of the local network."
+    state.admitted.isNotEmpty() -> "Paired, encrypted. They can watch, nothing else."
+    state.castAddresses.isEmpty() -> "No local network right now"
+    else -> "Only paired devices can ask to watch."
 }
 
 @Composable
@@ -226,69 +227,6 @@ private fun TopRow(state: HomeState, actions: HomeActions) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ManualSheet(state: HomeState, actions: HomeActions) {
-    val sheet = rememberModalBottomSheetState()
-    val touch = rememberAppHaptics()
-
-    ModalBottomSheet(
-        onDismissRequest = { actions.manual(false) },
-        sheetState = sheet,
-        shape = RoundedCornerShape(topStart = 36.dp, topEnd = 36.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 36.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                ShapeIcon(Icons.Rounded.Lan, MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
-                Spacer(Modifier.width(14.dp))
-                Column {
-                    Text("Where is it?", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "A numeric address of the local network, as the Link panel of the desktop app shows it.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = state.manualHost,
-                    onValueChange = { state.manualHost = it },
-                    label = { Text("Address") },
-                    placeholder = { Text("192.168.1.10") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(20.dp),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = state.manualPort,
-                    onValueChange = { text -> state.manualPort = text.filter { it.isDigit() }.take(5) },
-                    label = { Text("Port") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(20.dp),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.width(110.dp)
-                )
-            }
-            Spacer(Modifier.height(2.dp))
-            BigButton(
-                text = "Connect",
-                icon = Icons.Rounded.Link,
-                enabled = state.manualHost.isNotBlank(),
-                onClick = {
-                    touch.confirm()
-                    actions.manualGo()
-                }
-            )
-        }
-    }
-}
-
 @Preview(showBackground = true, widthDp = 420, heightDp = 900)
 @Composable
 private fun HomePreview() {
@@ -304,9 +242,7 @@ private fun HomeSendPreview() {
         mode = Mode.Send
         castRunning = true
         castAddresses = listOf("192.168.1.30")
-        castViewer = "Studio"
-        castViewerVerified = true
-        castLive = CastStats(1920, 1080, 60, "H.264", 5.6, 12, false)
+        castLive = CastStats(1920, 1080, 60, 5.6)
     }
     WiFiScreenStreamingTheme(dynamic = false) {
         HomeScreen(state, HomeActions())

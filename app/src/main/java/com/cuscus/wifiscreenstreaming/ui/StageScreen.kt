@@ -21,9 +21,7 @@ import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -31,7 +29,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -40,6 +37,12 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
@@ -47,7 +50,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -57,7 +59,7 @@ import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.rounded.GppMaybe
+import androidx.compose.material.icons.rounded.Mouse
 import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.MusicNote
@@ -67,17 +69,41 @@ import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FloatingToolbarDefaults
-import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.ToggleButton
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.rounded.FitScreen
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import com.cuscus.wifiscreenstreaming.input.Shortcut
+import com.cuscus.wifiscreenstreaming.core.Vk
+import kotlin.math.roundToInt
 import androidx.compose.runtime.Composable
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -111,7 +137,18 @@ class StageActions(
     val surfaceGone: (SurfaceHolder) -> Unit = {},
     val sinkReady: (KeySink) -> Unit = {},
     /** Silences the sound of this session here, or lets it play again. */
-    val mute: (Boolean) -> Unit = {}
+    val mute: (Boolean) -> Unit = {},
+    /** Asks the other device for control (section 31.2): its person types the code shown here. */
+    val askControl: () -> Unit = {},
+    val releaseControl: () -> Unit = {},
+    /** The touch surface over the picture: trackpad, mouse, and the zoom. */
+    val touchReady: (android.view.View) -> Unit = {},
+    /** A key of the row, with the modifiers armed there. */
+    val keyTap: (Int) -> Unit = {},
+    val toggleModifier: (Int) -> Unit = {},
+    val shortcut: (Shortcut) -> Unit = {},
+    /** The whole picture again, after a zoom. */
+    val zoomReset: () -> Unit = {}
 )
 
 @Composable
@@ -128,7 +165,31 @@ fun StageScreen(state: HomeState, actions: StageActions) {
         if (state.padOnly) {
             Touchpad(state, actions.padReady)
         } else {
-            Screen(state, actions)
+            // While controlling, the band takes a thin strip above the
+            // picture: always visible (section 40.3), never over the video.
+            // It is drawn after the picture, so a zoomed picture passes under it.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (state.controlling) {
+                            Modifier
+                                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Top))
+                                .padding(top = BAND_HEIGHT)
+                        } else {
+                            Modifier
+                        }
+                    )
+            ) {
+                Screen(state, actions)
+                AndroidView(
+                    factory = { context -> android.view.View(context).also(actions.touchReady) },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Box(Modifier.align(Alignment.TopCenter)) {
+                ControlBand(state) { state.overlayOpen = true }
+            }
             // Until the first picture: the shape of the connecting state, turning.
             AnimatedVisibility(
                 visible = state.video == null,
@@ -145,11 +206,29 @@ fun StageScreen(state: HomeState, actions: StageActions) {
             modifier = Modifier.size(1.dp)
         )
 
+        // The row of keys, above the soft keyboard while it is open.
+        AnimatedVisibility(
+            visible = state.keyboardOpen && state.inputLive,
+            enter = fadeIn() + slideInVertically { it },
+            exit = fadeOut() + slideOutVertically { it },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .imePadding()
+        ) {
+            KeysRow(state, actions)
+        }
+
         BoxWithConstraints(modifier = Modifier.safeDrawingPadding()) {
             val room = with(LocalDensity.current) {
                 IntSize(maxWidth.roundToPx(), maxHeight.roundToPx())
             }
             var barSize by remember { mutableStateOf(IntSize.Zero) }
+            // The bar glides to the side it was let go towards.
+            val barX by animateFloatAsState(
+                targetValue = state.barX,
+                animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessHigh),
+                label = "barX"
+            )
 
             // Short notes at the top while the details are closed: unverified, waiting for a clean picture.
             AnimatedVisibility(
@@ -161,15 +240,8 @@ fun StageScreen(state: HomeState, actions: StageActions) {
                 StageNotes(state) { state.overlayOpen = true }
             }
 
-            AnimatedVisibility(
-                visible = state.overlayOpen,
-                enter = fadeIn() + slideInVertically(
-                    animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow)
-                ) { -it },
-                exit = fadeOut() + slideOutVertically { -it },
-                modifier = Modifier.align(Alignment.TopCenter)
-            ) {
-                Readout(state, actions)
+            if (state.overlayOpen) {
+                StageSheet(state, actions)
             }
 
             AnimatedVisibility(
@@ -183,7 +255,7 @@ fun StageScreen(state: HomeState, actions: StageActions) {
                         val spanX = (room.width - barSize.width).coerceAtLeast(0)
                         val spanY = (room.height - barSize.height).coerceAtLeast(0)
                         IntOffset(
-                            (state.barX * spanX).toInt(),
+                            (barX * spanX).toInt(),
                             (state.barY * spanY).toInt()
                         )
                     }
@@ -270,14 +342,17 @@ private fun Screen(state: HomeState, actions: StageActions) {
         val fitted = if (size == null) {
             Modifier.fillMaxSize()
         } else {
+            // The zoom of this device (input/StageZoom): larger than the stage, centred, moved by the pan.
             val scale = minOf(
                 maxWidth.value / size.first,
                 maxHeight.value / size.second
-            )
-            Modifier.size(
-                width = (size.first * scale).dp,
-                height = (size.second * scale).dp
-            )
+            ) * state.zoom
+            Modifier
+                .requiredSize(
+                    width = (size.first * scale).dp,
+                    height = (size.second * scale).dp
+                )
+                .offset { IntOffset(state.panX.roundToInt(), state.panY.roundToInt()) }
         }
 
         AndroidView(
@@ -318,12 +393,21 @@ private fun WaitingPicture(state: HomeState) {
             Icon(Statuses.Connecting.icon, contentDescription = null, tint = tone.onContainer, modifier = Modifier.size(36.dp))
         }
         Text(
-            "Waiting for the first picture",
+            if (state.noPicture != null) "No picture from this device" else "Waiting for the first picture",
             style = MaterialTheme.typography.titleMedium,
             color = Color.White
         )
         state.current?.name?.let {
             Text(it, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.7f))
+        }
+        state.noPicture?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White.copy(alpha = 0.8f),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 32.dp)
+            )
         }
     }
 }
@@ -336,21 +420,93 @@ private fun levelColour(level: Int): Color = when (level) {
     else -> MaterialTheme.colorScheme.error
 }
 
-/** Chips over the picture: unverified, waiting for a clean picture, paused. Tapping opens the details. */
+/**
+ * Chips over the picture. While this device controls, the band "you are
+ * controlling the screen of <name>" is always there (section 40.3); while
+ * a request of control waits, the code the other person types. Tapping
+ * opens the details.
+ */
 @Composable
 private fun StageNotes(state: HomeState, onOpen: () -> Unit) {
-    val stats = state.rxStats
+    val name = state.current?.name?.ifEmpty { null } ?: "the other device"
+    val code = state.controlCode
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (!state.verified && state.phase == Phase.Live) {
-            StageChip(Icons.Rounded.GppMaybe, "Not verified", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer, onOpen)
+        if (!state.controlling && code != null && state.controlAsking) {
+            StageChip(Icons.Rounded.HourglassTop, "code for the control: ${"%03d".format(code)}", MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer, onOpen)
         }
-        AnimatedVisibility(visible = stats?.frozen == true) {
-            StageChip(Icons.Rounded.HourglassTop, "Waiting for a clean picture", MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.colorScheme.onSurface, onOpen)
+        ControlNoteChip(state, onOpen)
+        // Section 40.3: in the frame, never inside the picture.
+        AnimatedVisibility(visible = state.controlling && state.videoLate) {
+            StageChip(Icons.Rounded.Pause, "video late: commands paused", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer, onOpen)
         }
-        AnimatedVisibility(visible = stats?.paused == true) {
-            StageChip(Icons.Rounded.Pause, "Paused by the other device", MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.colorScheme.onSurface, onOpen)
+        AnimatedVisibility(visible = (state.rxStats?.level ?: 0) >= 2) {
+            StageChip(Icons.Rounded.Pause, "The network is struggling", MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.colorScheme.onSurface, onOpen)
         }
     }
+}
+
+/**
+ * The band of section 40.3 while this device controls: "you are
+ * controlling the screen of <name>", in a thin strip of its own above the
+ * picture, so that it is always there without covering anything of the
+ * other screen. Tapping it opens the details, where control is given back.
+ */
+@Composable
+private fun ControlBand(state: HomeState, onOpen: () -> Unit) {
+    val name = state.current?.name?.ifEmpty { null } ?: "the other device"
+    AnimatedVisibility(visible = state.controlling) {
+        Surface(
+            onClick = onOpen,
+            color = Color(0xFF16161A),
+            contentColor = Color.White.copy(alpha = 0.92f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    .height(BAND_HEIGHT),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.size(7.dp).background(MaterialTheme.colorScheme.error, CircleShape))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "you are controlling the screen of $name",
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+/** What came of the last request of control, over the picture for 8 s; the details keep it. */
+@Composable
+private fun ControlNoteChip(state: HomeState, onOpen: () -> Unit) {
+    val note = state.controlNote
+    var shown by remember(note) { mutableStateOf(note != null) }
+    LaunchedEffect(note) {
+        if (note != null) {
+            delay(8_000)
+            shown = false
+        }
+    }
+    AnimatedVisibility(visible = shown && note != null && !state.controlAsking) {
+        StageChip(Icons.Rounded.Mouse, "no control: tap for why", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer, onOpen)
+    }
+}
+
+/** The time of the boot clock, again every second, for the countdowns of control. */
+@Composable
+private fun rememberClock(): Long {
+    val now by produceState(android.os.SystemClock.elapsedRealtime()) {
+        while (true) {
+            delay(1_000)
+            value = android.os.SystemClock.elapsedRealtime()
+        }
+    }
+    return now
 }
 
 @Composable
@@ -366,80 +522,109 @@ private fun StageChip(icon: androidx.compose.ui.graphics.vector.ImageVector, tex
 }
 
 /**
- * The details, from the top: who, whether it is verified (and the code to
- * compare when it is not), how the session is doing, the sound, and the
- * ways out. The raw numbers only with "Show the numbers".
+ * The details, in a sheet from the bottom: who this is and whether this
+ * device only watches or controls (section 40.3), how the session is
+ * doing, control, the sound, and the way out.
  */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun Readout(state: HomeState, actions: StageActions) {
+private fun StageSheet(state: HomeState, actions: StageActions) {
     val touch = rememberAppHaptics()
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val stats = state.rxStats
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.95f),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(bottomStart = 32.dp, bottomEnd = 32.dp),
-        modifier = Modifier.widthIn(max = 560.dp)
-    ) {
+    val name = state.current?.name?.ifEmpty { null } ?: "the other device"
+    ModalBottomSheet(onDismissRequest = { state.overlayOpen = false }, sheetState = sheet) {
         Column(
-            modifier = Modifier.padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 24.dp, end = 24.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(12.dp).background(levelColour(stats?.level ?: 1), CircleShape))
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(state.current?.name ?: "Streaming", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                Box(
+                    Modifier
+                        .size(52.dp)
+                        .background(MaterialTheme.colorScheme.primaryContainer, PolygonShape(MaterialShapes.Cookie9Sided)),
+                    contentAlignment = Alignment.Center
+                ) {
                     Text(
-                        state.video?.let { "${it.first} x ${it.second}" } ?: state.note,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        name.take(1).uppercase(),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
+                }
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        name,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(8.dp).background(levelColour(stats?.level ?: 1), CircleShape))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (state.controlling) "you are controlling" else "only watching",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (state.controlling) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
                 Surface(
                     shape = CircleShape,
-                    color = if (state.verified) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.errorContainer,
-                    contentColor = if (state.verified) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onErrorContainer
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                 ) {
-                    Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(if (state.verified) Icons.Rounded.VerifiedUser else Icons.Rounded.GppMaybe, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (state.verified) "Verified" else "Not verified", style = MaterialTheme.typography.labelMedium)
+                        Text(if (state.current?.guest == true) "Guest" else "Paired", style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
 
-            val sas = state.sas
-            if (!state.verified && sas != null) {
-                Text(
-                    "This device never paired with the other one. The same code must be on its screen: if it is not, disconnect.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                CodeTiles(sas, 3, MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer, Modifier.fillMaxWidth(), tile = 30.dp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Metric("delay", stats?.let { "${it.rttMs} ms" } ?: "-", Modifier.weight(1f), warn = (stats?.rttMs ?: 0) > 120)
+                Metric("loss", stats?.let { "%.1f%%".format(it.lossPercent) } ?: "-", Modifier.weight(1f), warn = (stats?.lossPercent ?: 0.0) > 1.0)
+                Metric("picture", state.video?.let { "${it.first}x${it.second}" } ?: "none", Modifier.weight(1.3f))
             }
 
-            if (stats != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StageTile("fps", "${stats.fps}", Modifier.weight(1f))
-                    StageTile("Mbps", "%.1f".format(stats.mbps), Modifier.weight(1f))
-                    StageTile("delay", stats.rttMs?.let { "$it ms" } ?: "-", Modifier.weight(1f), warn = (stats.rttMs ?: 0L) > 120L)
-                    StageTile("loss", "%.1f%%".format(stats.lossPercent), Modifier.weight(1f), warn = stats.lossPercent > 1.0)
-                }
-            }
+            ControlCard(state, actions, name)
 
-            state.audio?.let {
-                Text(
-                    text = it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (it.contains("no reply") || it.contains("not advertised") ||
-                        it.contains("busy") || it.contains("unauthorized") ||
-                        it.contains("incompatible")
-                    ) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.secondary
+            state.audio?.let { audio ->
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            if (state.muted) Icons.Rounded.MusicOff else Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Sound", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                audio,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Switch(
+                            checked = !state.muted,
+                            onCheckedChange = { on -> touch.toggle(on); actions.mute(!on) }
+                        )
                     }
-                )
+                }
             }
 
             if (state.debug) {
@@ -460,122 +645,210 @@ private fun Readout(state: HomeState, actions: StageActions) {
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(
-                    onClick = { touch.reject(); actions.leave() },
-                    shape = RoundedCornerShape(22.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                        contentColor = MaterialTheme.colorScheme.onErrorContainer
-                    )
+            Button(
+                onClick = { touch.reject(); state.overlayOpen = false; actions.leave() },
+                shape = RoundedCornerShape(20.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                ),
+                modifier = Modifier.fillMaxWidth().height(52.dp)
+            ) {
+                Icon(Icons.Rounded.LinkOff, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Disconnect")
+            }
+        }
+    }
+}
+
+/**
+ * Control in the sheet: ask for it, the code while the request waits,
+ * give it back (sections 31.2 and 40.3), or why it cannot be asked.
+ */
+@Composable
+private fun ControlCard(state: HomeState, actions: StageActions, name: String) {
+    val touch = rememberAppHaptics()
+    val now = rememberClock()
+    val code = state.controlCode
+    val asking = state.controlAsking && code != null
+    val pausedFor = ((state.controlPauseUntil - now + 999) / 1000).coerceAtLeast(0)
+    val title = when {
+        state.controlling -> "You are controlling"
+        asking -> "Waiting for a yes"
+        state.controlPossible -> "Control"
+        else -> "Control is not available"
+    }
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = if (state.controlling) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = if (state.controlling) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Mouse, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(12.dp))
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            }
+            val note = state.controlNote
+            if (note != null && !state.controlling && !asking) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Rounded.LinkOff, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Disconnect")
+                    Text(note, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
                 }
-                if (state.audio != null) {
-                    TextButton(onClick = { touch.toggle(!state.muted); actions.mute(!state.muted) }) {
-                        Icon(if (state.muted) Icons.Rounded.MusicOff else Icons.Rounded.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (state.muted) "Sound off" else "Sound on")
+            }
+            when {
+                state.controlling -> {
+                    Text(
+                        "What you touch goes to $name. WFSS never asks you for a password inside the remote screen.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Button(
+                        onClick = { touch.reject(); actions.releaseControl() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        )
+                    ) { Text("Give control back") }
+                }
+                asking -> {
+                    CodeDigits(code ?: 0)
+                    val left = (30 - (now - state.controlAskedAt) / 1000).coerceAtLeast(0)
+                    Text(
+                        "The person on $name types these three digits there, within about $left s: " +
+                            "after 30 s without an answer the request counts as a no.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(onClick = { touch.tap(); actions.releaseControl() }) { Text("Cancel the request") }
+                }
+                state.controlPossible -> {
+                    Text(
+                        if (pausedFor > 0) {
+                            "$name most likely refuses the requests of this device for $pausedFor s more, after the last no. " +
+                                "On $name, the page of this device has \"accept the requests again\"."
+                        } else {
+                            "Ask, then the person on $name types the code shown here within 30 s. A grant lasts 30 minutes at most."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(onClick = { touch.confirm(); actions.askControl() }) {
+                        Icon(Icons.Rounded.Mouse, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (pausedFor > 0) "Ask anyway" else "Ask for control")
                     }
                 }
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = { touch.tap(); state.overlayOpen = false }) { Text("Close") }
+                !state.wantsInput -> Text(
+                    "Turn on Control under How to watch, then watch again.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                else -> Text(
+                    "$name does not offer control in this session. On a PC: Settings > Access, then Devices > this device > " +
+                        "Control this PC, then Stop and Start the sharing.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+/** The three digits of a request of control, one box each. */
+@Composable
+private fun CodeDigits(code: Int) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        "%03d".format(code).forEach { digit ->
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+            ) {
+                Text(
+                    digit.toString(),
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                )
             }
         }
     }
 }
 
 @Composable
-private fun StageTile(label: String, value: String, modifier: Modifier = Modifier, warn: Boolean = false) {
+private fun Metric(label: String, value: String, modifier: Modifier = Modifier, warn: Boolean = false) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         color = if (warn) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = if (warn) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
         modifier = modifier
     ) {
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-            Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1)
-            Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+/**
+ * The bar over the picture: a small pill moved by its handle, which goes
+ * to the nearest side when let go and fades after a few seconds without a
+ * touch, so that it stays out of the way of the trackpad. Folded, it is
+ * the handle with how the session is doing and the button that opens it;
+ * open, control (ask, the code, or controlling), the keyboard and the mode
+ * of the pointer while controlling, the whole picture while zoomed, and
+ * the details. Everything else is in the details.
+ */
 @Composable
 private fun Bar(state: HomeState, actions: StageActions, room: IntSize, barSize: IntSize) {
     val touch = rememberAppHaptics()
     val open = state.barExpanded
-
-    val lean by animateFloatAsState(
-        targetValue = if (open) 1f else 0.55f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMediumLow),
-        label = "lean"
+    var pokes by remember { mutableStateOf(0) }
+    var awake by remember { mutableStateOf(true) }
+    LaunchedEffect(pokes, open, state.controlAsking, state.controlling) {
+        awake = true
+        delay(3_500)
+        awake = false
+    }
+    val alpha by animateFloatAsState(
+        targetValue = if (awake || state.controlAsking) 1f else 0.38f,
+        animationSpec = tween(if (awake) 150 else 900),
+        label = "barAlpha"
     )
-
-    val turn by animateFloatAsState(
-        targetValue = if (open) 180f else 0f,
-        animationSpec = spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessLow),
-        label = "turn"
-    )
-
-    HorizontalFloatingToolbar(
-        expanded = open,
-        colors = FloatingToolbarDefaults.vibrantFloatingToolbarColors(),
-        modifier = Modifier.graphicsLayer { alpha = lean },
-        leadingContent = if (!state.inputLive) null else {
-            {
-                IconButton(onClick = { touch.tap(); actions.toggleKeyboard() }) {
-                    Icon(Icons.Filled.Keyboard, contentDescription = "Keyboard")
-                }
-                ToggleButton(
-                    checked = state.pointer == Pointer.Trackpad,
-                    onCheckedChange = { on -> touch.toggle(on); actions.togglePointer() }
-                ) {
-                    Icon(
-                        imageVector = if (state.pointer == Pointer.Trackpad) {
-                            Icons.Filled.Mouse
-                        } else {
-                            Icons.Filled.TouchApp
-                        },
-                        contentDescription = "Pointer"
-                    )
-                }
-            }
-        },
-        trailingContent = {
+    val poke: () -> Unit = { pokes += 1 }
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.94f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shadowElevation = 4.dp,
+        modifier = Modifier.graphicsLayer { this.alpha = alpha }
+    ) {
+        Row(
+            modifier = Modifier.padding(3.dp).animateContentSize(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Box(
-                Modifier
-                    .padding(horizontal = 8.dp)
-                    .size(10.dp)
-                    .background(levelColour(state.rxStats?.level ?: 1), CircleShape)
-            )
-            if (state.audio != null) {
-                IconButton(onClick = { touch.toggle(!state.muted); actions.mute(!state.muted) }) {
-                    Icon(
-                        if (state.muted) Icons.Rounded.MusicOff else Icons.Rounded.MusicNote,
-                        contentDescription = if (state.muted) "Sound off" else "Sound on"
-                    )
-                }
-            }
-            if (state.inputLive) {
-                TextButton(onClick = { touch.press(); actions.escape() }) { Text("Esc") }
-            }
-            IconButton(onClick = { touch.tap(); state.overlayOpen = !state.overlayOpen }) {
-                Icon(Icons.Filled.Info, contentDescription = "Details")
-            }
-            Icon(
-                imageVector = Icons.Filled.DragIndicator,
-                contentDescription = "Drag me",
                 modifier = Modifier
-                    .padding(horizontal = 6.dp)
+                    .size(BAR_BUTTON)
                     .pointerInput(room, barSize) {
                         detectDragGestures(
-                            onDragStart = { touch.gestureStart() },
+                            onDragStart = {
+                                poke()
+                                touch.gestureStart()
+                            },
                             onDragEnd = {
+                                // To the nearest side, where it covers the least.
+                                state.barX = if (state.barX < 0.5f) 0f else 1f
                                 touch.gestureEnd()
                                 actions.barMoved(state.barX, state.barY)
+                                poke()
                             }
                         ) { change, delta ->
                             change.consume()
@@ -584,16 +857,229 @@ private fun Bar(state: HomeState, actions: StageActions, room: IntSize, barSize:
                             state.barX = (state.barX + delta.x / spanX).coerceIn(0f, 1f)
                             state.barY = (state.barY + delta.y / spanY).coerceIn(0f, 1f)
                         }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Filled.DragIndicator,
+                    contentDescription = "Move the bar",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+                Box(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 5.dp, bottom = 5.dp)
+                        .size(8.dp)
+                        .background(levelColour(state.rxStats?.level ?: 1), CircleShape)
+                )
+            }
+            if (open) {
+                BarControl(state, actions, poke)
+                if (state.inputLive) {
+                    BarButton(Icons.Filled.Keyboard, "Keyboard", active = state.keyboardOpen) {
+                        poke()
+                        actions.toggleKeyboard()
                     }
-            )
-        }
-    ) {
-        IconButton(onClick = { touch.toggle(!state.barExpanded); state.barExpanded = !state.barExpanded }) {
-            Icon(
-                imageVector = Icons.Filled.Tune,
-                contentDescription = "Controls",
-                modifier = Modifier.graphicsLayer { rotationZ = turn }
-            )
+                    BarButton(
+                        if (state.pointer == Pointer.Trackpad) Icons.Filled.Mouse else Icons.Filled.TouchApp,
+                        if (state.pointer == Pointer.Trackpad) "Pointer: touchpad" else "Pointer: the finger"
+                    ) {
+                        poke()
+                        actions.togglePointer()
+                    }
+                }
+                if (state.zoom > 1f) {
+                    BarButton(Icons.Rounded.FitScreen, "The whole picture") {
+                        poke()
+                        actions.zoomReset()
+                    }
+                }
+                BarButton(Icons.Filled.Info, "Details") {
+                    poke()
+                    state.overlayOpen = true
+                }
+            }
+            BarButton(
+                if (open) Icons.Rounded.Close else Icons.Filled.Tune,
+                if (open) "Fold the bar" else "Open the bar",
+                active = !open
+            ) {
+                poke()
+                state.barExpanded = !open
+            }
         }
     }
 }
+
+/** Control in the bar: ask for it, the code while the request waits, or the mark of control. */
+@Composable
+private fun BarControl(state: HomeState, actions: StageActions, poke: () -> Unit) {
+    val touch = rememberAppHaptics()
+    val code = state.controlCode
+    when {
+        state.controlling -> Surface(
+            onClick = {
+                touch.tap()
+                poke()
+                state.overlayOpen = true
+            },
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.error,
+            contentColor = MaterialTheme.colorScheme.onError,
+            modifier = Modifier.size(BAR_BUTTON)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Mouse, contentDescription = "You are controlling: details", modifier = Modifier.size(20.dp))
+            }
+        }
+        state.controlAsking && code != null -> Surface(
+            onClick = {
+                touch.tap()
+                poke()
+                state.overlayOpen = true
+            },
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.tertiaryContainer,
+            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+            modifier = Modifier.height(BAR_BUTTON)
+        ) {
+            Row(Modifier.fillMaxHeight().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.HourglassTop, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("%03d".format(code), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            }
+        }
+        state.controlPossible -> BarButton(Icons.Rounded.Mouse, "Ask for control") {
+            touch.confirm()
+            poke()
+            actions.askControl()
+        }
+        else -> {}
+    }
+}
+
+/** A round button of the bar; [active] fills it. */
+@Composable
+private fun BarButton(icon: ImageVector, label: String, active: Boolean = false, onClick: () -> Unit) {
+    val touch = rememberAppHaptics()
+    Surface(
+        onClick = {
+            touch.tap()
+            onClick()
+        },
+        shape = CircleShape,
+        color = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
+        contentColor = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.size(BAR_BUTTON)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = label, modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+/**
+ * The row of keys above the soft keyboard: the modifiers, armed for the
+ * next key (a tap arms, a second tap disarms), the keys a phone keyboard
+ * does not have, and a few shortcuts. It scrolls sideways.
+ */
+@Composable
+private fun KeysRow(state: HomeState, actions: StageActions) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ModifierKey("Ctrl", Vk.CONTROL, state, actions)
+            ModifierKey("Alt", Vk.ALT, state, actions)
+            ModifierKey("Shift", Vk.SHIFT, state, actions)
+            ModifierKey("Super", Vk.WINDOWS, state, actions)
+            RowKey("Esc") { actions.keyTap(Vk.ESCAPE) }
+            RowKey("Tab") { actions.keyTap(Vk.TAB) }
+            RowIconKey(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Left") { actions.keyTap(Vk.LEFT) }
+            RowIconKey(Icons.Rounded.KeyboardArrowUp, "Up") { actions.keyTap(Vk.UP) }
+            RowIconKey(Icons.Rounded.KeyboardArrowDown, "Down") { actions.keyTap(Vk.DOWN) }
+            RowIconKey(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Right") { actions.keyTap(Vk.RIGHT) }
+            RowKey("Home") { actions.keyTap(Vk.HOME) }
+            RowKey("End") { actions.keyTap(Vk.END) }
+            RowKey("PgUp") { actions.keyTap(Vk.PAGE_UP) }
+            RowKey("PgDn") { actions.keyTap(Vk.PAGE_DOWN) }
+            RowKey("Del") { actions.keyTap(Vk.DELETE) }
+            for (n in 1..12) RowKey("F$n") { actions.keyTap(Vk.F1 + n - 1) }
+            RowKey("Copy", tonal = true) { actions.shortcut(Shortcut.COPY) }
+            RowKey("Paste", tonal = true) { actions.shortcut(Shortcut.PASTE) }
+            RowKey("Cut", tonal = true) { actions.shortcut(Shortcut.CUT) }
+            RowKey("Undo", tonal = true) { actions.shortcut(Shortcut.UNDO) }
+            RowKey("Select all", tonal = true) { actions.shortcut(Shortcut.SELECT_ALL) }
+            RowKey("Alt+Tab", tonal = true) { actions.shortcut(Shortcut.SWITCH_WINDOW) }
+        }
+    }
+}
+
+@Composable
+private fun ModifierKey(label: String, vk: Int, state: HomeState, actions: StageActions) {
+    val touch = rememberAppHaptics()
+    val on = vk in state.modifiers
+    Surface(
+        onClick = {
+            touch.toggle(!on)
+            actions.toggleModifier(vk)
+        },
+        shape = RoundedCornerShape(12.dp),
+        color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
+        contentColor = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.height(40.dp)
+    ) {
+        Box(Modifier.fillMaxHeight().padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+            Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun RowKey(label: String, tonal: Boolean = false, onClick: () -> Unit) {
+    val touch = rememberAppHaptics()
+    Surface(
+        onClick = {
+            touch.tap()
+            onClick()
+        },
+        shape = RoundedCornerShape(12.dp),
+        color = if (tonal) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+        contentColor = if (tonal) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.height(40.dp)
+    ) {
+        Box(Modifier.fillMaxHeight().padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+            Text(label, style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+@Composable
+private fun RowIconKey(icon: ImageVector, label: String, onClick: () -> Unit) {
+    val touch = rememberAppHaptics()
+    Surface(
+        onClick = {
+            touch.tap()
+            onClick()
+        },
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        modifier = Modifier.size(width = 44.dp, height = 40.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = label, modifier = Modifier.size(22.dp))
+        }
+    }
+}
+
+private val BAND_HEIGHT = 24.dp
+private val BAR_BUTTON = 38.dp

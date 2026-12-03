@@ -1,0 +1,133 @@
+# The fuzz targets (cargo-fuzz): one per entry point of the module `fuzz` of
+# wfss-wire; `ingress`, the connection machine of T, and `pair`, the machines
+# of R and of T against each other (the modules `fuzz` and `fuzz_pair` of
+# wfss-core, which link WFAS v3 through wfas3-sys). Own workspace, excluded
+# from the library one: libfuzzer-sys and its dependencies serve only the
+# fuzzing, and are never part of a build of the library.
+# SPDX-License-Identifier: MIT (the WFSS project license, file LICENSE).
+
+[package]
+name = "wfss-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+# 0.4.7, and in Cargo.lock arbitrary 1.4.2, cc 1.0.83, jobserver 0.1.26,
+# libc 0.2.176 and once_cell 1.21.4: the newest versions that the audits
+# imported by cargo-vet cover, so no exemption and no trust entry is needed
+# (fuzz/supply-chain/; 28 November 2026). Newer versions enter only with
+# their audits.
+libfuzzer-sys = "=0.4.7"
+wfss-wire = { path = "../crates/wfss-wire", features = ["fuzz-api"] }
+wfss-core = { path = "../crates/wfss-core", features = ["fuzz-api"] }
+
+[[bin]]
+name = "handshake"
+path = "fuzz_targets/handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chain"
+path = "fuzz_targets/chain.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "records"
+path = "fuzz_targets/records.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "control"
+path = "fuzz_targets/control.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "media"
+path = "fuzz_targets/media.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "archive"
+path = "fuzz_targets/archive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ingress"
+path = "fuzz_targets/ingress.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pair"
+path = "fuzz_targets/pair.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "session"
+path = "fuzz_targets/session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "video"
+path = "fuzz_targets/video.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "media_r"
+path = "fuzz_targets/media_r.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "media_t"
+path = "fuzz_targets/media_t.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "grant"
+path = "fuzz_targets/grant.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "writer"
+path = "fuzz_targets/writer.rs"
+test = false
+doc = false
+bench = false
+
+# Integer overflow is a failure here too.
+[profile.release]
+debug = 1
+overflow-checks = true

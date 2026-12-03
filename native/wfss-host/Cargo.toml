@@ -1,0 +1,43 @@
+# wfss-host: the runtime of WFSS and WFSS-control for the two applications.
+# It drives the sans-IO core of the bundle in ../../wfss (used unmodified)
+# with sockets, clocks, the archive on disk and threads, and exposes it to
+# the JVM through a small JNI surface (src/jni.rs).
+# Copyright (c) 2026 Marco Morosi
+# SPDX-License-Identifier: EUPL-1.2
+
+[package]
+name = "wfss-host"
+version = "0.1.0"
+edition = "2024"
+license = "EUPL-1.2"
+rust-version = "1.97"
+publish = false
+authors = ["Marco Morosi"]
+description = "Runtime of WFSS and WFSS-control for WiFi Screen Streaming: sockets, clocks, archive and JNI around wfss-core"
+
+[lib]
+name = "wfss_host"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wfas3-sys = { path = "../../wfss/crates/wfas3-sys" }
+wfss-wire = { path = "../../wfss/crates/wfss-wire" }
+wfss-core = { path = "../../wfss/crates/wfss-core" }
+zeroize = { version = "=1.8.2", default-features = false, features = ["alloc"] }
+
+# A workspace of its own: the bundle in ../../wfss keeps its workspace
+# untouched.
+[workspace]
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+# Integer overflow is a failure in every profile, as in the bundle.
+[profile.dev]
+overflow-checks = true
+
+[profile.release]
+overflow-checks = true
+codegen-units = 1
+lto = true
+strip = "symbols"

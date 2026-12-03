@@ -1,0 +1,6 @@
+# SHA-256 of the UCD 18.0.0 file used by tools/gen_unicode.py (section 33.7).
+# Source: data/ucd/18.0.0/extracted of the repository unicode-org/unicodetools,
+# taken on 29 November 2026; to be confirmed against the file published by
+# unicode.org with "tools/gen_unicode.py compare DIR".
+# SPDX-License-Identifier: MIT (the WFSS project license, file LICENSE).
+d6b151d2d40ee9b1876d26f417980f45ffae47b6055ccf7203cb31f07a030f94  DerivedGeneralCategory.txt

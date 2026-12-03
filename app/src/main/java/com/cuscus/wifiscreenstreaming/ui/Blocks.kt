@@ -213,7 +213,8 @@ fun ReadyButton(
     key: Any,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    waitMs: Int = 900,
+    /** The buttons work only after 1 s (section 40.1). */
+    waitMs: Int = 1000,
     container: Color = MaterialTheme.colorScheme.primary,
     content: Color = MaterialTheme.colorScheme.onPrimary
 ) {
@@ -617,4 +618,31 @@ fun <T> SegmentedChoice(
             }
         }
     }
+}
+
+/** The title of a section of a list, with a number or a word at its end. */
+@Composable
+fun SectionTitle(text: String, trailing: String? = null) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 6.dp, end = 6.dp, top = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = text.uppercase(),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f)
+        )
+        trailing?.let {
+            Text(
+                text = it,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+    Box(modifier = Modifier.height(2.dp))
 }

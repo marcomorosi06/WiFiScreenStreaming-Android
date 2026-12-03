@@ -67,16 +67,35 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.graphics.shapes.Morph
+import androidx.compose.material.icons.rounded.Pin
+import androidx.compose.material.icons.rounded.QrCode
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import com.cuscus.wifiscreenstreaming.Asked
+import com.cuscus.wifiscreenstreaming.ClientPairing
+import com.cuscus.wifiscreenstreaming.PairWindow
+import com.cuscus.wifiscreenstreaming.core.Wfss
+import com.cuscus.wifiscreenstreaming.core.WfssBeacon
+import com.cuscus.wifiscreenstreaming.core.WfssPair
 import kotlinx.coroutines.delay
 
 /*
  * Module: ui/pairing (Android)
  *
- * The questions asked while connecting: the PIN of a first pairing, the
- * code to compare, and (in other files) the questions of sharing and the
- * refusal. They all share one dialog: the shape of the state on top, which
- * grows out of a circle when the dialog opens; a title that says what is
- * being decided; and buttons where No never needs to wait and yes does.
+ * The questions and the steps of WFAS v3 and WFSS that the person sees:
+ *  - on the sharing side (T): the question of the host, for a paired
+ *    device that asks to watch, a guest, or a pairing, with the texts of
+ *    section 40.3; the code or the PIN of the pairing window;
+ *  - on the watching side (R): typing the code of the other device, or
+ *    picking it among the devices near by that show a PIN and typing its
+ *    eight digits, then comparing the six digits both screens show;
+ *  - a pair removed on the other device.
+ * They all share one dialog: the shape of the state on top, which grows
+ * out of a circle when the dialog opens; a title that says what is being
+ * decided; and buttons where No is first and never waits, and yes works
+ * only after 1 s (section 40.1).
  */
 
 /** The dialog every question uses. The body is laid out in a column. */
@@ -151,26 +170,199 @@ fun AskDialog(
     }
 }
 
-/** The PIN of a first pairing: eight boxes, two groups, a tick for every digit. */
+/** The question of the host on this device as T (section 40.3). Each answer goes to the question it was shown for. */
 @Composable
-fun PinDialog(ask: PinAsk, onClosed: () -> Unit) {
-    var pin by remember { mutableStateOf("") }
+fun QuestionDialog(asked: Asked, onAnswer: (Boolean) -> Unit) {
     val touch = rememberAppHaptics()
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        delay(150)
-        runCatching { focus.requestFocus() }
+    val q = asked.q
+    val amber = toneOf(Hue.Amber)
+    val violet = toneOf(Hue.Violet)
+    val name = q.name.ifEmpty { "(no name)" }
+    when (q.kind) {
+        Wfss.Q_SCREEN -> AskDialog(
+            status = Statuses.SendAsked,
+            title = "Watch this screen?",
+            detail = "$name (code of the pair ${q.code}) wants to watch this screen" +
+                (if (q.audio) " and hear the audio of this device" else "") + ".",
+            onDismiss = { touch.reject(); onAnswer(false) }
+        ) {
+            CodeTiles(q.code, 4, amber.accent, amber.container, Modifier.fillMaxWidth(), tile = 30.dp)
+            Text(
+                "The code of the pair is the same on both devices: look at Paired devices on the other one.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            AnswerRow(
+                key = q.id,
+                no = "No",
+                yes = "Yes",
+                onNo = { touch.reject(); onAnswer(false) },
+                onYes = { touch.confirm(); onAnswer(true) }
+            )
+        }
+        Wfss.Q_GUEST -> AskDialog(
+            status = Statuses.SendAsked,
+            title = "A guest asks to watch",
+            detail = "$name, declared, not verified, from ${q.address} will be able to watch this screen" +
+                (if (q.audio) " and hear the audio of this device" else "") + " for one session.",
+            onDismiss = { touch.reject(); onAnswer(false) }
+        ) {
+            AnswerRow(
+                key = q.id,
+                no = "No",
+                yes = "Yes",
+                onNo = { touch.reject(); onAnswer(false) },
+                onYes = { touch.confirm(); onAnswer(true) }
+            )
+        }
+        else -> AskDialog(
+            status = Statuses.SendPairing,
+            title = "Pair with this device?",
+            detail = "$name, declared, not verified, from ${q.address}.",
+            onDismiss = { touch.reject(); onAnswer(false) }
+        ) {
+            if (q.code.isNotEmpty()) {
+                CodeTiles(q.code, 3, violet.accent, violet.container, Modifier.fillMaxWidth(), tile = 40.dp)
+                Text(
+                    "The other device must show exactly the same digits: if not, say No.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text(
+                "A paired device may then ask to watch this screen; you decide for each one what it may do (Settings, Paired devices).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            AnswerRow(
+                key = q.id,
+                no = "No",
+                yes = "Pair",
+                onNo = { touch.reject(); onAnswer(false) },
+                onYes = { touch.success(); onAnswer(true) }
+            )
+        }
     }
+}
 
+/** The pairing window of this device: the code or the PIN, and how long it stays open. */
+@Composable
+fun WindowContent(window: PairWindow, tone: Tone) {
+    if (window.pin) {
+        Overline("Type this PIN on the other device", color = tone.onContainer)
+        CodeTiles(window.text, 4, tone.accent, tone.container, Modifier.fillMaxWidth())
+        Text(
+            "On the other device: Watch > With a PIN on a PC, Receive > With a PIN on a phone. Pick this device there and " +
+                "type these eight digits; then both screens show six digits, which must be the same.",
+            style = MaterialTheme.typography.bodySmall,
+            color = tone.onContainer.copy(alpha = 0.85f)
+        )
+    } else {
+        Overline("Type this code on the other device", color = tone.onContainer)
+        Text(
+            window.text,
+            style = MaterialTheme.typography.titleMedium,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.SemiBold,
+            color = tone.onContainer
+        )
+        Text(
+            "On the other device: Watch > Type its code on a PC, Receive > With a code on a phone. Only a device that " +
+                "holds this code can find this window; a photo of it is not enough to sit in the middle.",
+            style = MaterialTheme.typography.bodySmall,
+            color = tone.onContainer.copy(alpha = 0.85f)
+        )
+    }
+    Text(
+        "Open for one pairing. While it is open no viewer gets a new picture, and this screen is hidden from screenshots.",
+        style = MaterialTheme.typography.bodySmall,
+        color = tone.onContainer.copy(alpha = 0.85f)
+    )
+}
+
+/** Pairing by typing the code the other device shows (52 characters, or the text of its QR). */
+@Composable
+fun CodeEntryDialog(onPair: (String, Boolean) -> Unit, onClose: () -> Unit) {
+    var code by remember { mutableStateOf("") }
+    var guest by remember { mutableStateOf(false) }
+    val touch = rememberAppHaptics()
+    val letters = code.count { it.isLetterOrDigit() }
     AskDialog(
         status = Statuses.Pairing,
-        title = "First handshake",
-        detail = "On the other device press \"Pair a device\". It shows eight digits: type them here.",
-        onDismiss = {
-            ask.finish(null)
-            onClosed()
-        }
+        title = "Pair with a code",
+        detail = "On the other device, while it shares: Show a code. Type its 52 characters here; dashes and spaces do not matter.",
+        onDismiss = onClose
     ) {
+        OutlinedTextField(
+            value = code,
+            onValueChange = { text -> code = text.uppercase().filter { c -> c.isLetterOrDigit() || c == '-' || c == ' ' || c == ':' }.take(80) },
+            label = { Text("Code") },
+            singleLine = false,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
+            textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
+            modifier = Modifier.fillMaxWidth()
+        )
+        GuestRow(guest) { guest = it }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            BigButton(
+                text = "Cancel",
+                icon = Icons.Rounded.Close,
+                container = MaterialTheme.colorScheme.secondaryContainer,
+                content = MaterialTheme.colorScheme.onSecondaryContainer,
+                onClick = { touch.tap(); onClose() },
+                modifier = Modifier.weight(1f)
+            )
+            BigButton(
+                text = "Pair",
+                icon = Icons.Rounded.QrCode,
+                enabled = letters >= 52,
+                onClick = { touch.confirm(); onPair(code, guest) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+/** Pairing with a PIN: the devices near by that show one (names declared, not verified), and the eight digits. */
+@Composable
+fun PinEntryDialog(beacons: List<WfssBeacon>, onPair: (WfssBeacon, String, Boolean) -> Unit, onClose: () -> Unit) {
+    var chosen by remember { mutableStateOf<WfssBeacon?>(null) }
+    var pin by remember { mutableStateOf("") }
+    var guest by remember { mutableStateOf(false) }
+    val touch = rememberAppHaptics()
+    val focus = remember { FocusRequester() }
+    AskDialog(
+        status = Statuses.Pairing,
+        title = "Pair with a PIN",
+        detail = "On the other device, while it shares: Show a PIN. Pick it here, type its eight digits, then compare the six digits both screens show.",
+        onDismiss = onClose
+    ) {
+        if (beacons.isEmpty()) {
+            Text(
+                "Looking for devices that show a PIN on this network...",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        for (b in beacons) {
+            val picked = chosen?.nonce?.contentEquals(b.nonce) == true
+            Surface(
+                onClick = { touch.tap(); chosen = b; runCatching { focus.requestFocus() } },
+                shape = RoundedCornerShape(18.dp),
+                color = if (picked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Text(b.name.ifEmpty { "(no name)" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        b.address + (if (b.used != 0) "  (already used)" else "") + "  declared, not verified",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
         BasicTextField(
             value = pin,
             onValueChange = { text ->
@@ -197,35 +389,104 @@ fun PinDialog(ask: PinAsk, onClosed: () -> Unit) {
                 }
             }
         )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        GuestRow(guest) { guest = it }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             BigButton(
-                text = "Not now",
+                text = "Cancel",
                 icon = Icons.Rounded.Close,
                 container = MaterialTheme.colorScheme.secondaryContainer,
                 content = MaterialTheme.colorScheme.onSecondaryContainer,
-                onClick = {
-                    touch.tap()
-                    ask.finish(null)
-                    onClosed()
-                },
+                onClick = { touch.tap(); onClose() },
                 modifier = Modifier.weight(1f)
             )
             BigButton(
-                text = "Continue",
-                icon = Icons.Rounded.Check,
-                enabled = pin.length == PIN_LENGTH,
-                onClick = {
-                    touch.confirm()
-                    ask.finish(pin)
-                    onClosed()
-                },
+                text = "Pair",
+                icon = Icons.Rounded.Pin,
+                enabled = chosen != null && pin.length == PIN_LENGTH,
+                onClick = { chosen?.let { touch.confirm(); onPair(it, pin, guest) } },
                 modifier = Modifier.weight(1f)
             )
         }
+    }
+}
+
+@Composable
+private fun GuestRow(guest: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("As a guest", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Only for one session; nothing is written on either device.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(checked = guest, onCheckedChange = onChange)
+    }
+}
+
+/** A pairing of this device in progress: waiting, the six digits to compare, or why it failed. */
+@Composable
+fun ClientPairingDialog(pairing: ClientPairing, onSame: (Boolean) -> Unit, onClose: () -> Unit) {
+    val touch = rememberAppHaptics()
+    val violet = toneOf(Hue.Violet)
+    when (pairing.stage) {
+        "compare" -> AskDialog(
+            status = Statuses.Pairing,
+            title = "Same six digits on the other device?",
+            detail = if (pairing.pin) "Say yes only if the other device shows exactly these digits. If they differ, someone is sitting in the middle." else
+                "With a code the check is already made; the digits are shown to compare all the same.",
+            onDismiss = { touch.reject(); onSame(false) }
+        ) {
+            CodeTiles("%06d".format(pairing.code ?: 0), 3, violet.accent, violet.container, Modifier.fillMaxWidth(), tile = 40.dp)
+            AnswerRow(
+                key = pairing,
+                no = "They are different",
+                yes = "They are the same",
+                onNo = { touch.reject(); onSame(false) },
+                onYes = { touch.success(); onSame(true) }
+            )
+        }
+        "failed" -> AskDialog(
+            status = Statuses.Failed,
+            title = "Not paired",
+            detail = pairing.failed ?: "the pairing did not complete",
+            onDismiss = onClose
+        ) {
+            TextButton(onClick = { touch.tap(); onClose() }) { Text("Close") }
+        }
+        else -> AskDialog(
+            status = Statuses.Pairing,
+            title = if (pairing.stage == "waiting") "Waiting for the other device" else "Pairing",
+            detail = if (pairing.stage == "waiting") {
+                "The pairing starts when the window of the other device is found on this network."
+            } else {
+                "The other device asks its person; then both screens show six digits."
+            },
+            onDismiss = {}
+        ) {
+            TextButton(onClick = { touch.tap(); onClose() }) { Text("Cancel") }
+        }
+    }
+}
+
+/** A pair removed on the other device: remove it here too? */
+@Composable
+fun ForgetDialog(pair: WfssPair?, onAnswer: (Boolean) -> Unit) {
+    val touch = rememberAppHaptics()
+    AskDialog(
+        status = Statuses.Ended,
+        title = "Removed on the other device",
+        detail = "${pair?.name?.ifEmpty { null } ?: "A device"} removed its pair with this device. Remove it here too?",
+        onDismiss = { onAnswer(false) }
+    ) {
+        AnswerRow(
+            key = "forget-${pair?.id}",
+            no = "Keep it",
+            yes = "Remove",
+            onNo = { touch.tap(); onAnswer(false) },
+            onYes = { touch.reject(); onAnswer(true) }
+        )
     }
 }
 
@@ -277,40 +538,6 @@ private fun PinBox(digit: Char?, current: Boolean) {
                 scaleX = 0.4f + 0.6f * pop
                 scaleY = 0.4f + 0.6f * pop
                 alpha = pop.coerceIn(0f, 1f)
-            }
-        )
-    }
-}
-
-/** The code to compare after the PIN. "They match" waits a moment, as every yes does. */
-@Composable
-fun SasDialog(ask: SasAsk, onClosed: () -> Unit) {
-    val touch = rememberAppHaptics()
-    val violet = toneOf(Hue.Violet)
-
-    AskDialog(
-        status = Statuses.Pairing,
-        title = "Same number?",
-        detail = "The other device is showing a code too. If the two differ, someone is sitting in the middle: refuse.",
-        onDismiss = {
-            ask.finish(false)
-            onClosed()
-        }
-    ) {
-        CodeTiles(ask.code, 3, violet.accent, violet.container, Modifier.fillMaxWidth(), tile = 40.dp)
-        AnswerRow(
-            key = ask,
-            no = "They differ",
-            yes = "They match",
-            onNo = {
-                touch.reject()
-                ask.finish(false)
-                onClosed()
-            },
-            onYes = {
-                touch.success()
-                ask.finish(true)
-                onClosed()
             }
         )
     }

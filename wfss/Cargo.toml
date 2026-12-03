@@ -1,0 +1,52 @@
+# WFSS and WFSS-control: the protocol library (sans-IO) and its boundary
+# crate to the WFAS v3 C library.
+# SPDX-License-Identifier: MIT (the WFSS project license, file LICENSE).
+
+[workspace]
+resolver = "3"
+members = ["crates/wfas3-sys", "crates/wfss-wire", "crates/wfss-core"]
+# The fuzz targets are a workspace of their own (fuzz/Cargo.toml).
+exclude = ["fuzz"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.97"
+publish = false
+authors = ["Marco Morosi"]
+
+[workspace.dependencies]
+zeroize = { version = "=1.8.2", default-features = false }
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(fuzzing)"] }
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "warn"
+trivial_casts = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+as_conversions = "deny"
+indexing_slicing = "warn"
+panic = "warn"
+unwrap_used = "deny"
+expect_used = "deny"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+
+# Integer overflow is a failure in every profile.
+[profile.dev]
+overflow-checks = true
+
+[profile.test]
+overflow-checks = true
+
+[profile.release]
+overflow-checks = true
+codegen-units = 1

@@ -11,6 +11,8 @@ This application allows you to send your phone's screen to any device on the loc
 
 ⚠️ **Note:** WiFi Screen Streaming is currently in **BETA**. Features may be incomplete or subject to change.
 
+**Protocol.** The app speaks **WFSS** and **WFSS-control** on **WFAS v3** (pairing, keys and probes), from the bundle in [`wfss/`](wfss/) (specification `wfss/spec/WFSS_PROTOCOL.md` and reference implementation), used unmodified and checked byte for byte against `wfss.sha256`, the same as the desktop. It no longer speaks the previous protocol (WSS and WFAS v2): devices paired with an older version must pair again. As section 0.3 of the specification says, WFSS is experimental, and no release build should rely on it yet. What this app does differently from the specification is in [DEVIATIONS.md](DEVIATIONS.md).
+
 ---
 
 ## 📸 Overview  
@@ -21,21 +23,23 @@ This application allows you to send your phone's screen to any device on the loc
 
 ## ✨ Key Features  
 
-* **Watch** the screen of a PC or another phone of the local network, with its sound, and **control** it once the two are paired.
-* **Share** this device's screen (Android 10 and later for the sound). Android asks which screen or app to share; a notification stays up the whole time.
-* **Adaptive picture**: frame rate, size and bitrate follow the network; the profile says what matters most (reading, frame rate, smooth).
+* **Watch** the screen of a paired PC or phone of the local network, with its sound, and ask to **control** it (the person there types a code shown here).
+* **Share** this device's screen to paired devices (Android 10 and later for the sound; turn on *Sound* before starting, and the device silences its own speakers while it sends). Android asks which screen or app to share; a notification stays up the whole time.
+* **Pair once** with a code or a PIN; after that a paired device is found on the network by itself.
+* **Adaptive picture**: the sharing device chooses size, frame rate and bitrate for the network and the viewers.
 * **Modern Interface**: Built with Jetpack Compose and Material 3 guidelines.
 
 ---
 
 ## Privacy
 
-* **Local network only.** The app listens only on Wi-Fi, Ethernet, USB tethering and the hotspot (never on mobile data, VPNs or IPv6) and talks only to numeric addresses of the local network. It never connects to the Internet and looks no name up. (Android asks for the "Internet" permission for any socket, the local network included.)
+* **Local network only.** The app uses only Wi-Fi, Ethernet, USB tethering and the hotspot (never mobile data or VPNs): TCP 14114 and UDP 14114 and 14115. It never connects to the Internet and looks no name up. (Android asks for the "Internet" permission for any socket, the local network included.)
+* **Nothing is announced.** A paired device finds this one with probes only the two of them can make; only a pairing window with a PIN sends a beacon, for two minutes.
 * **Nothing of a session is stored.** Screen, sound and input pass through memory and are gone when the session ends. No log, no history of devices or addresses.
-* **What is stored:** the settings, the key of this device and the paired devices (key and name). The key is sealed by the Android Keystore, in the secure hardware when the device has it, so a copy of the file is useless anywhere else. Never backed up, never transferred. *Settings > Privacy* lists it and erases it.
-* **Nobody watches without asking.** Paired devices prove who they are; others may watch only after a yes (or never, as you choose), and never while a pairing PIN is shown. Nobody can control this device.
-* **A failed check stops, it never downgrades.** When a paired PC answers with a different key or no longer knows this device, the connection stops and the app says why. Watching without verification happens only when you choose it, and then the app says the sound is not encrypted (WFAS v2).
-* The other device's picture and the PIN are kept out of screenshots and the recent apps.
+* **What is stored:** the settings, and the archive of WFSS (the pairs: their keys, chains, permissions and the names you gave them), encrypted with a key wrapped by the Android Keystore, in the secure hardware when the device has it. A guest pair is never written. Never backed up, never transferred. *Settings > Privacy* lists the files and erases them.
+* **Nobody watches without your say.** Only paired devices (or a guest you approve for one session) can ask, each as you decided: never, ask every time, or always. A Yes works only after a second; no answer in 30 s is a no. Nobody can control this device.
+* **Encrypted and authenticated:** picture, sound and control (WFSS).
+* The other device's picture, the code and the PIN of a pairing are kept out of screenshots and the recent apps.
 
 How it is built: [ARCHITECTURE.md](ARCHITECTURE.md). The protocol: [WFSS_PROTOCOL.md](WFSS_PROTOCOL.md).
 
@@ -50,9 +54,9 @@ Turn your computer into a wireless screen transmitter or receiver.
 
 ## 🚀 Quick Start  
 
-1. Watching: open the app, pick the transmitter from the list or type its address.
-2. Sharing: tap **Share**, then **Start sharing**, and choose what to share in Android's dialog.
-3. Pairing: on the transmitter press **Pair a device**, type the PIN here and check that both show the same code.
+1. **Pair once.** On the device to watch, show a code or a PIN (on the PC: *Share* > *Show a code*). Here: *Receive* > *With a code* and type it, or *With a PIN*, pick the device and type the eight digits, then check that both show the same six digits. To be watched instead, start sharing here and tap *Show a code* or *Show a PIN*.
+2. **Watch:** *Receive*, tap a paired device: it is found on the network by itself.
+3. **Share:** *Send* > **Start sharing**, and choose what to share in Android's dialog. Paired devices can then ask to watch.
 
 ---
 
@@ -60,11 +64,16 @@ Turn your computer into a wireless screen transmitter or receiver.
 
 Open the project with [Android Studio](https://developer.android.com/studio?hl=en), sync the Gradle dependencies, and run.
 
+The protocol runs in `native/wfss-host`, a Rust library built by Gradle with cargo and the NDK. It needs **Rust 1.97 or later** with the Android targets, and the **NDK** from the SDK manager:
+
 ```bash
+rustup target add aarch64-linux-android x86_64-linux-android
 ./gradlew assembleDebug
 ```  
 
-The `core` package is shared with the desktop and changed only there (see ARCHITECTURE.md).
+The NDK is looked for in `-PwfssNdk=/path/to/ndk`, then `ANDROID_NDK_HOME`, then the newest version under `<sdk>/ndk/` (install it from Android Studio: *SDK Manager > SDK Tools > NDK (Side by side)*, or `sdkmanager --install "ndk;28.2.13676358"`). `-PwfssAbis=arm64-v8a` builds one ABI only; `-Pcargo=/path/to/cargo` picks another cargo. `./gradlew check` also verifies that `wfss/` is exactly the published bundle.
+
+The `core` package and `native/wfss-host` are shared with the desktop and changed only there (see ARCHITECTURE.md).
 
 The build takes libraries only from Google's Maven (for Google's own groups) and Maven Central, never downloads a Java runtime by itself (install JDK 21), and downloads Gradle only with the checksum in `gradle/wrapper/gradle-wrapper.properties`. To pin every library to the exact file you reviewed, generate the verification metadata once, on a machine you trust, and keep it with the sources:
 

@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT (the WFSS project license, file LICENSE).
+[package]
+name = "wfas3-sys"
+description = "Boundary crate: the WFAS v3 C library (draft 8) and its primitives, for WFSS"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+authors.workspace = true
+links = "wfas3"
+build = "build.rs"
+include = ["src/**", "csrc/**", "tests/**", "wfas-v3/**", "build.rs", "WFAS_V3_DRAFT8.sha256", "VENDOR.md"]
+
+[dependencies]
+zeroize = { workspace = true }
+
+[lints]
+workspace = true

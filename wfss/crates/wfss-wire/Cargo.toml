@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MIT (the WFSS project license, file LICENSE).
+[package]
+name = "wfss-wire"
+description = "WFSS formats: handshake messages and payloads, chain and pair records, settings, archive image and file"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+authors.workspace = true
+
+[features]
+# The entry points of the fuzz targets (fuzz/), also used by the tests.
+fuzz-api = []
+
+[dependencies]
+zeroize = { workspace = true }
+
+[dev-dependencies]
+# The tests use the builders of valid frames (src/video_build.rs).
+wfss-wire = { path = ".", features = ["fuzz-api"] }
+
+[lints]
+workspace = true

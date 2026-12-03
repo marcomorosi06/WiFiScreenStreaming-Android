@@ -32,6 +32,7 @@ import android.view.Display
 import android.view.Surface
 import com.cuscus.wifiscreenstreaming.core.Wfss
 import com.cuscus.wifiscreenstreaming.core.WfssFrameSink
+import com.cuscus.wifiscreenstreaming.core.WfssHost
 import com.cuscus.wifiscreenstreaming.core.WfssLog
 import com.cuscus.wifiscreenstreaming.core.WfssVideoSource
 import java.util.concurrent.CountDownLatch
@@ -40,14 +41,20 @@ import java.util.concurrent.TimeUnit
 /*
  * Module: media (Android), transmitter picture
  *
- * The screen of this device for one session: the virtual display of the
+ * The screen of this device for the viewers: the virtual display of the
  * screen sharing grant draws into the input surface of a hardware encoder.
  * The display and the grant belong to CastService and live as long as the
- * sharing; this source only attaches its surface while a session runs, so
- * nothing is drawn or encoded while nobody watches.
+ * sharing; this source only attaches its surface while the host wants
+ * pictures, so nothing is drawn or encoded while nobody watches.
  *
- * Every call from the session is posted to the encoder thread: configure()
- * returns at once, as the interface asks.
+ * The host chooses the values (section 26): the exact width and height,
+ * the frame rate and the bitrate; this source encodes exactly that size.
+ * [sourceWidth] and [sourceHeight] are the largest size of the screen that
+ * the encoder of this device takes, which CastService gives the host as
+ * the native size.
+ *
+ * Every call is posted to the encoder thread: configure() returns at once,
+ * as the interface asks.
  */
 class ProjectionSource(
     context: Context,
@@ -55,7 +62,9 @@ class ProjectionSource(
     override val codec: Int,
     override val nominalFps: Int,
     private val densityDpi: Int,
-    private val onEvent: (String) -> Unit
+    private val onEvent: (String) -> Unit,
+    /** The shape of the screen changed (a rotation, one app shared): the new native size. */
+    private val onNative: (Int, Int) -> Unit = { _, _ -> }
 ) : WfssVideoSource {
 
     private val displays = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
@@ -69,8 +78,8 @@ class ProjectionSource(
     @Volatile
     private var contentHeight = 0
 
-    override val sourceWidth: Int get() = base().first
-    override val sourceHeight: Int get() = base().second
+    override val sourceWidth: Int get() = fitted(base()).first
+    override val sourceHeight: Int get() = fitted(base()).second
 
     // Owned by the encoder thread.
     private var sink: WfssFrameSink? = null
@@ -95,7 +104,12 @@ class ProjectionSource(
     private var wantFps = nominalFps
 
     @Volatile
-    private var wantScale = 100
+    private var wantWidth = 0
+
+    @Volatile
+    private var wantHeight = 0
+
+    private var lastNative = 0 to 0
 
     private val listener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) = Unit
@@ -134,10 +148,11 @@ class ProjectionSource(
         }
     }
 
-    override fun configure(bitrate: Long, fps: Int, scalePercent: Int) {
+    override fun configure(width: Int, height: Int, bitrate: Long, fps: Int) {
         wantBitrate = bitrate.coerceAtLeast(100_000L)
         wantFps = fps.coerceIn(1, nominalFps)
-        wantScale = scalePercent.coerceIn(10, 100)
+        wantWidth = width
+        wantHeight = height
         handler.post { follow() }
     }
 
@@ -177,9 +192,15 @@ class ProjectionSource(
         thread.quitSafely()
     }
 
-    /** Follows what the session and the screen want now: a live bitrate, or a new encoder for a new shape or rate. */
+    /** Follows what the host and the screen want now: a live bitrate, or a new encoder for a new shape or rate. */
     private fun follow() {
         if (stopped || sink == null) return
+        val native = fitted(base())
+        if (native != lastNative) {
+            lastNative = native
+            onNative(native.first, native.second)
+        }
+        if (wantWidth <= 0 || wantHeight <= 0) return
         val (w, h) = target()
         val now = System.nanoTime() / 1000L
         val age = now - openedAtUs
@@ -194,14 +215,15 @@ class ProjectionSource(
         }
     }
 
-    /** The encoder's size: the shared content at the scale in force, as large as the encoder takes. */
-    private fun target(): Pair<Int, Int> {
-        val (bw, bh) = base()
-        var w = even(bw * wantScale / 100)
-        var h = even(bh * wantScale / 100)
+    /** The size of the encoder: exactly the one of the configuration the host chose. */
+    private fun target(): Pair<Int, Int> = wantWidth to wantHeight
+
+    /** The largest size of [size], in its proportions, that the encoder of this device takes. */
+    private fun fitted(size: Pair<Int, Int>): Pair<Int, Int> {
+        var (w, h) = size
         val caps = capabilities()
         var guard = 0
-        while (caps != null && !caps.isSizeSupported(w, h) && guard < 20) {
+        while (caps != null && !caps.isSizeSupported(w, h) && guard < 30) {
             w = even(w * 9 / 10)
             h = even(h * 9 / 10)
             guard++
@@ -217,7 +239,7 @@ class ProjectionSource(
 
     private fun reopen() {
         close()
-        if (stopped) return
+        if (stopped || wantWidth <= 0 || wantHeight <= 0) return
         if (failures > MAX_FAILURES) {
             sink?.failed("the encoder of this device keeps failing")
             return
@@ -230,7 +252,7 @@ class ProjectionSource(
             format.setInteger(MediaFormat.KEY_BIT_RATE, wantBitrate.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
             format.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
             format.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            // Keyframes come when the session asks for one; this is only a safety net.
+            // Keyframes come when the host asks for one; this is only a safety net.
             format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 600)
             // A still screen is sent again every 200 ms: the receiver knows the stream is alive.
             format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 200_000L)
@@ -321,7 +343,7 @@ class ProjectionSource(
         if (now - logAtNs < 1_000_000_000L) return
         logAtNs = now
         val line = "${encoder?.name ?: "no encoder"} ${width}x$height: frames $logFrames ($logKeys key)  " +
-            "%.2f Mbit  wanted ${wantFps} fps ${wantBitrate / 1000} kbps scale $wantScale%%  paused $paused".format(logBytes * 8 / 1e6)
+            "%.2f Mbit  wanted ${wantWidth}x$wantHeight ${wantFps} fps ${wantBitrate / 1000} kbps  paused $paused".format(logBytes * 8 / 1e6)
         WfssLog.d("tx-codec") { line }
         logFrames = 0
         logKeys = 0
@@ -354,8 +376,11 @@ class ProjectionSource(
                         logBytes += size
                         if (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0) logKeys++
                         val now = System.nanoTime() / 1000L
-                        // Surface timestamps are on the same clock as the session's; anything odd is replaced by now.
-                        val at = info.presentationTimeUs.takeIf { kotlin.math.abs(now - it) < 5_000_000L } ?: now
+                        // The surface stamps its frames with the monotonic clock; the
+                        // capture instant of the protocol is on the raw clock of the
+                        // host: the age of the frame is carried over.
+                        val age = (now - info.presentationTimeUs).takeIf { it in 0L..1_000_000L } ?: 0L
+                        val at = WfssHost.nowUs() - age
                         lastOutputUs = now
                         failures = 0
                         target.frame(out, 0, size, at, width, height, 0)

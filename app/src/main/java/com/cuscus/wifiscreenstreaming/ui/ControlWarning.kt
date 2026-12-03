@@ -27,11 +27,11 @@ import androidx.compose.runtime.Composable
 /*
  * Module: ui/control-warning (Android)
  *
- * Said every time remote control is turned on: it is experimental, it has
- * not been through a security audit, it is there for convenience, and it
- * should not be used on a public network or one not fully trusted. KDE
- * Connect is suggested for sending commands. Cancel comes first and is
- * always ready; Continue waits a moment, as every yes does.
+ * Said every time remote control is turned on, here and on the desktop:
+ * what a grant allows, how it is given and ended, and that WFSS-control is
+ * experimental (no desktop has been proved for it yet, section 38 of the
+ * specification). Cancel comes first and is always ready; Continue waits a
+ * moment, as every yes does.
  */
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -42,19 +42,20 @@ fun ControlWarningDialog(onCancel: () -> Unit, onContinue: () -> Unit) {
     val touch = rememberAppHaptics()
     AskDialog(
         status = Experimental,
-        title = "Remote control is experimental",
-        detail = "Touch, mouse and keyboard over the network have not been through a security audit: they are here for convenience.",
+        title = "Remote control",
+        detail = "For the duration of a grant, the device that controls can do everything you can do on the controlled computer, " +
+            "and what it does can remain after it ends (files, keys, settings).",
         onDismiss = onCancel
     ) {
         Text(
-            "Do not use them on a public network, or on a local network you do not trust completely.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.error
+            "Every grant needs a yes on the controlled device, with a code shown on the device that asks, and ends after 30 minutes at most. " +
+                "Locking the screen or Stop and revoke ends it at once.",
+            style = MaterialTheme.typography.bodyMedium
         )
         Text(
-            "To send commands to another device, KDE Connect is the better choice.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            "WFSS-control is experimental: no desktop has been proved for it yet (section 38 of the specification).",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.error
         )
         AnswerRow(
             key = "control-warning",

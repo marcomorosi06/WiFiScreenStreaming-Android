@@ -1,0 +1,40 @@
+# cargo-deny configuration of the fuzz workspace of WFSS (fuzz/Cargo.toml).
+# Its dependencies serve only the fuzzing and never
+# enter a build of the library or of an application.
+# SPDX-License-Identifier: MIT (the WFSS project license, file LICENSE).
+
+[graph]
+all-features = true
+# libFuzzer runs on Linux only here.
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+
+[advisories]
+version = 2
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+ignore = []
+
+[licenses]
+version = 2
+# MIT and Apache-2.0, as in the library. libfuzzer-sys 0.4.7 declares
+# "MIT/Apache-2.0/NCSA", which cargo-deny reads as a choice, so MIT holds;
+# its README says the files of its libfuzzer directory are NCSA, while 57 of
+# those 61 files carry the header Apache-2.0 WITH LLVM-exception, the license
+# of LLVM since 2019. Checked by hand on 28 November 2026; nothing of this
+# workspace is distributed.
+allow = ["MIT", "Apache-2.0"]
+confidence-threshold = 0.95
+unused-allowed-license = "allow"
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

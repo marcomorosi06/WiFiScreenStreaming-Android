@@ -91,7 +91,7 @@ object Statuses {
     val Connecting = Status("rx-link", "CONNECTING", MaterialShapes.Clover4Leaf, Icons.Rounded.Link, Hue.Amber, Motif.Spin)
     val Pairing = Status("rx-pair", "PAIRING", MaterialShapes.Clover8Leaf, Icons.Rounded.Key, Hue.Violet, Motif.Spin)
     val Connected = Status("rx-live", "CONNECTED", MaterialShapes.Cookie12Sided, Icons.Rounded.CheckCircle, Hue.Green, Motif.Breathe)
-    val Refused = Status("rx-refused", "NOT VERIFIED", MaterialShapes.Pentagon, Icons.Rounded.GppMaybe, Hue.Pink, Motif.Still)
+    val Refused = Status("rx-refused", "REFUSED", MaterialShapes.Pentagon, Icons.Rounded.GppMaybe, Hue.Pink, Motif.Still)
     val Failed = Status("rx-failed", "FAILED", MaterialShapes.Boom, Icons.Rounded.ErrorOutline, Hue.Red, Motif.Shake)
     val Lost = Status("rx-lost", "LOST", MaterialShapes.Ghostish, Icons.Rounded.LinkOff, Hue.Orange, Motif.Float)
     val Ended = Status("rx-ended", "ENDED", MaterialShapes.Square, Icons.Rounded.StopCircle, Hue.Neutral, Motif.Still)
@@ -105,7 +105,7 @@ object Statuses {
 
     /** The receiving side, from what the session is doing. */
     fun receive(state: HomeState): Status = when {
-        state.pinAsk != null || state.sasAsk != null -> Pairing
+        state.clientPairing != null || state.pairWay != null -> Pairing
         else -> when (state.phase) {
             Phase.Idle -> Ready
             Phase.Looking -> Searching
@@ -121,9 +121,9 @@ object Statuses {
     /** The sending side, from what the sharing service shows. */
     fun send(state: HomeState): Status = when {
         !state.castRunning -> SendOff
-        state.watchAsk != null || state.deviceAsk != null -> SendAsked
-        state.castPin != null -> SendPairing
-        state.castViewer != null -> SendWatched
+        state.question != null -> SendAsked
+        state.window != null -> SendPairing
+        state.admitted.isNotEmpty() -> SendWatched
         else -> SendReady
     }
 

@@ -554,6 +554,6 @@ fun StatusHaptics(state: HomeState) {
         }
     }
     // A code to compare arrives within the same state: it deserves a kick of its own.
-    LaunchedEffect(state.castSas) { if (state.castSas != null) touch.attention() }
-    LaunchedEffect(state.sasAsk) { if (state.sasAsk != null) touch.attention() }
+    LaunchedEffect(state.question?.q?.id) { if (state.question != null) touch.attention() }
+    LaunchedEffect(state.clientPairing?.stage) { if (state.clientPairing?.stage == "compare") touch.attention() }
 }
