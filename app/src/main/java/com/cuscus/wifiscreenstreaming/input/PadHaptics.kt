@@ -69,23 +69,25 @@ class PadHaptics(context: Context, private val view: View, private val enabled: 
         }
     }.getOrNull()?.takeIf { it.hasVibrator() }
 
-    private val composed: Boolean = Build.VERSION.SDK_INT >= 30 && vibrator != null && runCatching {
-        vibrator.areAllPrimitivesSupported(
-            VibrationEffect.Composition.PRIMITIVE_CLICK,
-            VibrationEffect.Composition.PRIMITIVE_TICK
-        )
-    }.getOrDefault(false)
+    /** True when the vibrator can play every one of these primitives (Android 11 and later). */
+    private fun supports(vararg ids: Int): Boolean {
+        if (Build.VERSION.SDK_INT < 30) return false
+        val v = vibrator ?: return false
+        return runCatching { v.areAllPrimitivesSupported(*ids) }.getOrDefault(false)
+    }
 
-    private val lowTick: Boolean = composed && Build.VERSION.SDK_INT >= 31 && runCatching {
-        vibrator!!.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_LOW_TICK)
-    }.getOrDefault(false)
+    private val composed: Boolean = supports(
+        VibrationEffect.Composition.PRIMITIVE_CLICK,
+        VibrationEffect.Composition.PRIMITIVE_TICK
+    )
 
-    private val rise: Boolean = composed && runCatching {
-        vibrator!!.areAllPrimitivesSupported(
-            VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
-            VibrationEffect.Composition.PRIMITIVE_QUICK_FALL
-        )
-    }.getOrDefault(false)
+    private val lowTick: Boolean = composed && Build.VERSION.SDK_INT >= 31 &&
+        supports(VibrationEffect.Composition.PRIMITIVE_LOW_TICK)
+
+    private val rise: Boolean = composed && supports(
+        VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
+        VibrationEffect.Composition.PRIMITIVE_QUICK_FALL
+    )
 
     private var lastDetent = 0L
 
