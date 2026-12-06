@@ -1,0 +1,4 @@
+# The WFSS bundle is checked byte for byte against wfss.sha256: Git must
+# never change its line endings (core.autocrlf on Windows).
+wfss/** -text
+wfss.sha256 -text
