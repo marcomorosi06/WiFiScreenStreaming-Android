@@ -15,6 +15,8 @@ nothing is fetched from the network).
 | Rust standard library (inside `libwfss_host.so`, built from `native/wfss-host`) | the Rust toolchain used to build, 1.97 or later | the Rust project developers | MIT OR Apache-2.0, used under Apache-2.0 (`licenses/Apache-2.0.txt`) | the runtime of the native protocol library |
 | Jetpack Compose (UI, graphics, Material 3, Material icons extended) | BOM 2026.02.01, material3 1.5.0-alpha08, icons 1.7.8 | Google / AOSP | Apache-2.0 | the interface |
 | AndroidX Activity Compose, Core KTX, Lifecycle Runtime KTX, Core SplashScreen, Graphics Shapes | see the catalogue | Google / AOSP | Apache-2.0 | the application shell |
+| AndroidX CameraX: camera-camera2, camera-lifecycle, camera-view (and camera-core through them); Lifecycle Runtime Compose | camerax 1.5.0; lifecycle 2.11.0 | Google / AOSP | Apache-2.0 | the camera of the scanner of a pairing code, only while it is open |
+| ZXing core (`com.google.zxing:core`) | 3.5.3 | the ZXing authors | Apache-2.0 (`licenses/Apache-2.0.txt`) | drawing the QR code of a pairing window and reading one with the camera; pure Java, no network |
 | Kotlin standard library, kotlinx.coroutines (through Compose) | Kotlin 2.2.10 | JetBrains | Apache-2.0 | the language runtime |
 
 Libraries used only to build or test (not in the APK): the Android Gradle

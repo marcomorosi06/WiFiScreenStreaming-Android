@@ -86,22 +86,22 @@ data class Status(
 object Statuses {
 
     // Receiving another screen.
-    val Ready = Status("rx-ready", "READY", MaterialShapes.Cookie9Sided, Icons.Rounded.DesktopWindows, Hue.Primary, Motif.Turn)
-    val Searching = Status("rx-search", "SEARCHING", MaterialShapes.Sunny, Icons.Rounded.WifiFind, Hue.Tertiary, Motif.Turn)
-    val Connecting = Status("rx-link", "CONNECTING", MaterialShapes.Clover4Leaf, Icons.Rounded.Link, Hue.Amber, Motif.Spin)
-    val Pairing = Status("rx-pair", "PAIRING", MaterialShapes.Clover8Leaf, Icons.Rounded.Key, Hue.Violet, Motif.Spin)
-    val Connected = Status("rx-live", "CONNECTED", MaterialShapes.Cookie12Sided, Icons.Rounded.CheckCircle, Hue.Green, Motif.Breathe)
-    val Refused = Status("rx-refused", "REFUSED", MaterialShapes.Pentagon, Icons.Rounded.GppMaybe, Hue.Pink, Motif.Still)
-    val Failed = Status("rx-failed", "FAILED", MaterialShapes.Boom, Icons.Rounded.ErrorOutline, Hue.Red, Motif.Shake)
-    val Lost = Status("rx-lost", "LOST", MaterialShapes.Ghostish, Icons.Rounded.LinkOff, Hue.Orange, Motif.Float)
-    val Ended = Status("rx-ended", "ENDED", MaterialShapes.Square, Icons.Rounded.StopCircle, Hue.Neutral, Motif.Still)
+    val Ready = Status("rx-ready", "Ready", MaterialShapes.Cookie9Sided, Icons.Rounded.DesktopWindows, Hue.Primary, Motif.Turn)
+    val Searching = Status("rx-search", "Searching", MaterialShapes.Sunny, Icons.Rounded.WifiFind, Hue.Tertiary, Motif.Turn)
+    val Connecting = Status("rx-link", "Connecting", MaterialShapes.Clover4Leaf, Icons.Rounded.Link, Hue.Amber, Motif.Spin)
+    val Pairing = Status("rx-pair", "Pairing", MaterialShapes.Clover8Leaf, Icons.Rounded.Key, Hue.Violet, Motif.Spin)
+    val Connected = Status("rx-live", "Connected", MaterialShapes.Cookie12Sided, Icons.Rounded.CheckCircle, Hue.Green, Motif.Breathe)
+    val Refused = Status("rx-refused", "Refused", MaterialShapes.Pentagon, Icons.Rounded.GppMaybe, Hue.Pink, Motif.Still)
+    val Failed = Status("rx-failed", "Not connected", MaterialShapes.Boom, Icons.Rounded.ErrorOutline, Hue.Red, Motif.Shake)
+    val Lost = Status("rx-lost", "Connection lost", MaterialShapes.Ghostish, Icons.Rounded.LinkOff, Hue.Orange, Motif.Float)
+    val Ended = Status("rx-ended", "Ended", MaterialShapes.Square, Icons.Rounded.StopCircle, Hue.Neutral, Motif.Still)
 
     // Sharing this screen.
-    val SendOff = Status("tx-off", "NOT SHARING", MaterialShapes.Cookie6Sided, Icons.Rounded.Cast, Hue.Primary, Motif.Turn)
-    val SendReady = Status("tx-ready", "SHARING", MaterialShapes.VerySunny, Icons.Rounded.Sensors, Hue.Teal, Motif.Turn)
-    val SendPairing = Status("tx-pair", "PAIRING", MaterialShapes.Clover8Leaf, Icons.Rounded.Key, Hue.Violet, Motif.Spin)
-    val SendAsked = Status("tx-asked", "ASKED", MaterialShapes.Gem, Icons.Rounded.HowToReg, Hue.Amber, Motif.Breathe)
-    val SendWatched = Status("tx-live", "LIVE", MaterialShapes.Flower, Icons.Rounded.Visibility, Hue.Green, Motif.Breathe)
+    val SendOff = Status("tx-off", "Not sharing", MaterialShapes.Cookie6Sided, Icons.Rounded.Cast, Hue.Primary, Motif.Turn)
+    val SendReady = Status("tx-ready", "Sharing", MaterialShapes.VerySunny, Icons.Rounded.Sensors, Hue.Teal, Motif.Turn)
+    val SendPairing = Status("tx-pair", "Pairing", MaterialShapes.Clover8Leaf, Icons.Rounded.Key, Hue.Violet, Motif.Spin)
+    val SendAsked = Status("tx-asked", "Someone is asking", MaterialShapes.Gem, Icons.Rounded.HowToReg, Hue.Amber, Motif.Breathe)
+    val SendWatched = Status("tx-live", "Being watched", MaterialShapes.Flower, Icons.Rounded.Visibility, Hue.Green, Motif.Breathe)
 
     /** The receiving side, from what the session is doing. */
     fun receive(state: HomeState): Status = when {

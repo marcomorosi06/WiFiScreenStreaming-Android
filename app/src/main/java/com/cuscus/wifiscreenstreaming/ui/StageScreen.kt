@@ -29,7 +29,21 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.StartOffset
+import androidx.compose.animation.scaleIn
+import androidx.compose.material.icons.rounded.AddToQueue
+import androidx.compose.material.icons.rounded.ViewWeek
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.graphics.shapes.Morph
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -148,13 +162,22 @@ class StageActions(
     val toggleModifier: (Int) -> Unit = {},
     val shortcut: (Shortcut) -> Unit = {},
     /** The whole picture again, after a zoom. */
-    val zoomReset: () -> Unit = {}
+    val zoomReset: () -> Unit = {},
+    /** One each: the overview of the screens of the row, to pick one. */
+    val openCells: () -> Unit = {},
+    val closeCells: () -> Unit = {},
+    /** A cell picked: null the own one, -1 the whole picture. */
+    val pickCell: (Int?) -> Unit = {}
 )
 
 @Composable
 fun StageScreen(state: HomeState, actions: StageActions) {
     BackHandler {
-        if (state.overlayOpen) state.overlayOpen = false else actions.leave()
+        when {
+            state.overlayOpen -> state.overlayOpen = false
+            state.cellPicker -> actions.closeCells()
+            else -> actions.leave()
+        }
     }
 
     Box(
@@ -199,6 +222,18 @@ fun StageScreen(state: HomeState, actions: StageActions) {
             ) {
                 WaitingPicture(state)
             }
+            // One each: while the own screen is being found, the row is not shown.
+            AnimatedVisibility(
+                visible = state.video != null && state.cellSettling,
+                enter = fadeIn(),
+                exit = fadeOut(tween(500)),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                PreparingCell(state)
+            }
+            if (state.cellPicker && state.cells >= 2 && state.video != null) {
+                CellPicker(state, actions)
+            }
         }
 
         AndroidView(
@@ -237,7 +272,7 @@ fun StageScreen(state: HomeState, actions: StageActions) {
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp)
             ) {
-                StageNotes(state) { state.overlayOpen = true }
+                StageNotes(state, actions.openCells) { state.overlayOpen = true }
             }
 
             if (state.overlayOpen) {
@@ -334,6 +369,15 @@ private fun Touchpad(state: HomeState, pad: (android.view.View) -> Unit) {
 @Composable
 private fun Screen(state: HomeState, actions: StageActions) {
     val size = state.video
+    // One each: the part shown glides between the whole row and a cell, as
+    // one move of the whole screen (slow spatial spring).
+    val target = state.crop
+    val cropL by animateFloatAsState(target[0], Motion.slowSpatial(), label = "cropL")
+    val cropT by animateFloatAsState(target[1], Motion.slowSpatial(), label = "cropT")
+    val cropR by animateFloatAsState(target[2], Motion.slowSpatial(), label = "cropR")
+    val cropB by animateFloatAsState(target[3], Motion.slowSpatial(), label = "cropB")
+    val partW = (cropR - cropL).coerceAtLeast(0.05f)
+    val partH = (cropB - cropT).coerceAtLeast(0.05f)
 
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize(),
@@ -343,16 +387,25 @@ private fun Screen(state: HomeState, actions: StageActions) {
             Modifier.fillMaxSize()
         } else {
             // The zoom of this device (input/StageZoom): larger than the stage, centred, moved by the pan.
+            // The part shown (the whole picture, or the own cell) fits the stage at zoom 1.
             val scale = minOf(
-                maxWidth.value / size.first,
-                maxHeight.value / size.second
+                maxWidth.value / (size.first * partW),
+                maxHeight.value / (size.second * partH)
             ) * state.zoom
+            val pictureW = size.first * scale
+            val pictureH = size.second * scale
             Modifier
                 .requiredSize(
-                    width = (size.first * scale).dp,
-                    height = (size.second * scale).dp
+                    width = pictureW.dp,
+                    height = pictureH.dp
                 )
-                .offset { IntOffset(state.panX.roundToInt(), state.panY.roundToInt()) }
+                .offset {
+                    // The centre of the part shown at the centre of the stage.
+                    IntOffset(
+                        (state.panX + (0.5f - (cropL + cropR) / 2f) * pictureW.dp.toPx()).roundToInt(),
+                        (state.panY + (0.5f - (cropT + cropB) / 2f) * pictureH.dp.toPx()).roundToInt()
+                    )
+                }
         }
 
         AndroidView(
@@ -373,6 +426,232 @@ private fun Screen(state: HomeState, actions: StageActions) {
             },
             modifier = fitted
         )
+
+        // Outside the part shown the stage stays black: the other screens of the row are not drawn.
+        val cropped = cropL > 0.001f || cropT > 0.001f || cropR < 0.999f || cropB < 0.999f
+        if (size != null && cropped) {
+            Canvas(Modifier.fillMaxSize()) {
+                val scale = minOf(this.size.width / (size.first * partW), this.size.height / (size.second * partH)) * state.zoom
+                val w = size.first * partW * scale
+                val h = size.second * partH * scale
+                val cx = this.size.width / 2f + state.panX
+                val cy = this.size.height / 2f + state.panY
+                val left = (cx - w / 2f).coerceIn(0f, this.size.width)
+                val right = (cx + w / 2f).coerceIn(0f, this.size.width)
+                val top = (cy - h / 2f).coerceIn(0f, this.size.height)
+                val bottom = (cy + h / 2f).coerceIn(0f, this.size.height)
+                drawRect(Color.Black, Offset.Zero, Size(this.size.width, top))
+                drawRect(Color.Black, Offset(0f, bottom), Size(this.size.width, this.size.height - bottom))
+                drawRect(Color.Black, Offset(0f, top), Size(left, bottom - top))
+                drawRect(Color.Black, Offset(right, top), Size(this.size.width - right, bottom - top))
+            }
+        }
+    }
+}
+
+/**
+ * One each: the own screen is being found (the PC is still adding it to
+ * the row). A shape that breathes between two Material shapes and turns,
+ * a ring that spreads, three dots, and what is happening, in words.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun PreparingCell(state: HomeState) {
+    val pc = state.current?.name?.ifEmpty { null } ?: "The other device"
+    val speed = Motion.ambient()
+    val loop = rememberInfiniteTransition(label = "preparing")
+    val morph = remember { Morph(MaterialShapes.Cookie9Sided, MaterialShapes.SoftBurst) }
+    val breathe by loop.animateFloat(
+        0f, 1f,
+        infiniteRepeatable(tween((1400 / speed).toInt(), easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "breathe"
+    )
+    val turn by loop.animateFloat(0f, 360f, infiniteRepeatable(tween((7000 / speed).toInt())), label = "turn")
+    val ring by loop.animateFloat(0f, 1f, infiniteRepeatable(tween((2200 / speed).toInt())), label = "ring")
+    val tone = MaterialTheme.colorScheme
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0E1113)),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Box(Modifier.size(168.dp), contentAlignment = Alignment.Center) {
+                // The ring that spreads and fades.
+                Box(
+                    Modifier
+                        .size(120.dp)
+                        .graphicsLayer {
+                            val k = 1f + 0.4f * ring
+                            scaleX = k
+                            scaleY = k
+                            alpha = (1f - ring) * 0.35f
+                        }
+                        .border(2.dp, tone.primary, CircleShape)
+                )
+                Box(
+                    Modifier
+                        .size(120.dp)
+                        .background(tone.primaryContainer, MorphShape(morph, breathe, turn))
+                )
+                Icon(
+                    Icons.Rounded.AddToQueue,
+                    contentDescription = null,
+                    tint = tone.onPrimaryContainer,
+                    modifier = Modifier.size(46.dp)
+                )
+            }
+            Text(
+                "Getting your screen ready",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White
+            )
+            Text(
+                "$pc is making a screen just for this device",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color.White.copy(alpha = 0.72f),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 40.dp)
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+                for (i in 0 until 3) {
+                    val lift by loop.animateFloat(
+                        0f, 1f,
+                        infiniteRepeatable(tween((520 / speed).toInt(), easing = FastOutSlowInEasing), RepeatMode.Reverse, StartOffset((160 * i / speed).toInt())),
+                        label = "dot$i"
+                    )
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .graphicsLayer {
+                                translationY = -6.dp.toPx() * lift
+                                alpha = 0.45f + 0.55f * lift
+                            }
+                            .background(tone.primary, CircleShape)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * One each: the whole row of screens, each with its number, the own one
+ * marked; a tap shows that one (the stage glides into it), Show all keeps
+ * the whole picture. What is picked is kept for this row of this PC.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun CellPicker(state: HomeState, actions: StageActions) {
+    val size = state.video ?: return
+    val k = state.cells
+    val touch = rememberAppHaptics()
+    val current = state.cellChoice ?: state.ownCell
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.28f))
+    ) {
+        // Where the stage draws the whole picture at zoom 1 (the overview never zooms).
+        val scale = minOf(maxWidth.value / size.first, maxHeight.value / size.second)
+        val pw = size.first * scale
+        val ph = size.second * scale
+        val left = (maxWidth.value - pw) / 2f
+        val top = (maxHeight.value - ph) / 2f
+        val cw = pw / k
+        for (i in 0 until k) {
+            CellCard(
+                number = i + 1,
+                own = i == state.ownCell,
+                current = i == current,
+                order = i,
+                modifier = Modifier
+                    .offset(x = (left + i * cw).dp, y = top.dp)
+                    .size(width = cw.dp, height = ph.dp)
+            ) {
+                touch.confirm()
+                actions.pickCell(i)
+            }
+        }
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.95f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .safeDrawingPadding()
+                .padding(top = 16.dp)
+        ) {
+            Row(Modifier.padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.ViewWeek, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("${state.current?.name?.ifEmpty { null } ?: "This PC"} has $k screens: pick yours", style = MaterialTheme.typography.titleSmall)
+            }
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .safeDrawingPadding()
+                .padding(bottom = 20.dp)
+        ) {
+            FilledTonalButton(onClick = { touch.tap(); actions.pickCell(-1) }) {
+                Icon(Icons.Rounded.FitScreen, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Show all $k")
+            }
+            Button(onClick = { touch.tap(); actions.closeCells() }) { Text("Back") }
+        }
+    }
+}
+
+/** One screen of the row in the overview: its frame, its number in a shape, and "This device" on the own one. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun CellCard(number: Int, own: Boolean, current: Boolean, order: Int, modifier: Modifier, onClick: () -> Unit) {
+    val press = remember { MutableInteractionSource() }
+    val pressed by press.collectIsPressedAsState()
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(70L * order)
+        shown = true
+    }
+    val grow by animateFloatAsState(if (!shown) 0.86f else if (pressed) 0.95f else 1f, Motion.fastSpatial(), label = "cellGrow")
+    val fade by animateFloatAsState(if (shown) 1f else 0f, Motion.defaultEffects(), label = "cellFade")
+    val tone = MaterialTheme.colorScheme
+    val (frame, badge, ink) = when {
+        own -> Triple(tone.primary, tone.primary, tone.onPrimary)
+        current -> Triple(tone.tertiary, tone.tertiary, tone.onTertiary)
+        else -> Triple(Color.White.copy(alpha = 0.75f), tone.surfaceContainerHighest, tone.onSurface)
+    }
+    Box(
+        modifier
+            .padding(6.dp)
+            .graphicsLayer {
+                scaleX = grow
+                scaleY = grow
+                alpha = fade
+            }
+            .border(if (own || current) 3.dp else 2.dp, frame, RoundedCornerShape(18.dp))
+            .clickable(interactionSource = press, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                Modifier
+                    .size(56.dp)
+                    .background(badge, PolygonShape(if (own) MaterialShapes.Cookie9Sided else MaterialShapes.Circle)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("$number", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = ink)
+            }
+            if (own) {
+                Surface(shape = CircleShape, color = tone.primaryContainer, contentColor = tone.onPrimaryContainer) {
+                    Text("This device", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp))
+                }
+            }
+        }
     }
 }
 
@@ -427,10 +706,11 @@ private fun levelColour(level: Int): Color = when (level) {
  * opens the details.
  */
 @Composable
-private fun StageNotes(state: HomeState, onOpen: () -> Unit) {
+private fun StageNotes(state: HomeState, onCells: () -> Unit, onOpen: () -> Unit) {
     val name = state.current?.name?.ifEmpty { null } ?: "the other device"
     val code = state.controlCode
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        CellChip(state, onCells)
         if (!state.controlling && code != null && state.controlAsking) {
             StageChip(Icons.Rounded.HourglassTop, "code for the control: ${"%03d".format(code)}", MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer, onOpen)
         }
@@ -478,6 +758,31 @@ private fun ControlBand(state: HomeState, onOpen: () -> Unit) {
                 )
             }
         }
+    }
+}
+
+/**
+ * One each: which screen of the row is shown, for 6 s after it changes;
+ * a tap opens the overview. The bar keeps the way to it afterwards.
+ */
+@Composable
+private fun CellChip(state: HomeState, onOpen: () -> Unit) {
+    val k = state.cells
+    val c = state.shownCell
+    var shown by remember(k, c, state.ownCell) { mutableStateOf(k >= 2) }
+    LaunchedEffect(k, c, state.ownCell) {
+        if (k >= 2) {
+            delay(6_000)
+            shown = false
+        }
+    }
+    val text = when {
+        c < 0 -> "All $k screens: tap to pick yours"
+        c == state.ownCell -> "Your screen, ${c + 1} of $k"
+        else -> "Screen ${c + 1} of $k"
+    }
+    AnimatedVisibility(visible = shown && k >= 2 && !state.cellSettling && !state.cellPicker) {
+        StageChip(Icons.Rounded.ViewWeek, text, MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer, onOpen)
     }
 }
 
@@ -887,6 +1192,12 @@ private fun Bar(state: HomeState, actions: StageActions, room: IntSize, barSize:
                     ) {
                         poke()
                         actions.togglePointer()
+                    }
+                }
+                if (state.cells >= 2) {
+                    BarButton(Icons.Rounded.ViewWeek, "The screens of the other device", active = state.cellPicker) {
+                        poke()
+                        actions.openCells()
                     }
                 }
                 if (state.zoom > 1f) {

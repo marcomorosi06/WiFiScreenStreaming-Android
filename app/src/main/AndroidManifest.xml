@@ -27,6 +27,10 @@
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!-- Only to capture what this device plays while sharing, if the person turns the sound on. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Only while the scanner of a pairing code is open; asked the first time it opens.
+         Frames are looked at in memory and never kept. The code can always be typed. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <!-- Only for the feel of the touch surface while this device controls another
          one (short clicks and ticks, marked as touch feedback so Android's own
          setting applies). Not a runtime permission; it reads nothing. -->

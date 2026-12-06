@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="splash_background">#0A1633</color>
+    <!-- colorScheme.background of the app theme (ui/theme/Color.kt) -->
+    <color name="splash_background">#0E1013</color>
     <color name="splash_accent">#8FB4FF</color>
     <color name="splash_icon_bg">#123A8A</color>
+    <!-- The colours of the app, for the splash when the wallpaper colours are off. -->
+    <color name="splash_background_app">#0E1013</color>
+    <color name="splash_accent_app">#8FB4FF</color>
+    <color name="splash_icon_bg_app">#123A8A</color>
 </resources>

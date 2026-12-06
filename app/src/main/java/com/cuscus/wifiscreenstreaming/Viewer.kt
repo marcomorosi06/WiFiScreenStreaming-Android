@@ -19,9 +19,11 @@ package com.cuscus.wifiscreenstreaming
 import android.view.Surface
 import com.cuscus.wifiscreenstreaming.core.HidKeys
 import com.cuscus.wifiscreenstreaming.core.InputMessage
+import com.cuscus.wifiscreenstreaming.core.SyncedSound
 import com.cuscus.wifiscreenstreaming.core.Wfss
 import com.cuscus.wifiscreenstreaming.core.WfssDescriptor
 import com.cuscus.wifiscreenstreaming.core.WfssEvent
+import com.cuscus.wifiscreenstreaming.core.playoutNowUs
 import com.cuscus.wifiscreenstreaming.media.AndroidCodecs
 import com.cuscus.wifiscreenstreaming.media.AudioTrackSink
 import com.cuscus.wifiscreenstreaming.media.CodecOpusDecoder
@@ -92,6 +94,7 @@ class Viewer(
     private var shape: WfssDescriptor? = null
     private var opus: CodecOpusDecoder? = null
     private var speaker: AudioTrackSink? = null
+    private var sound: SyncedSound? = null
     private var audioChannels = 2
     private val pcm = ShortArray(5760 * 2)
 
@@ -318,22 +321,25 @@ class Viewer(
         synchronized(lock) {
             if (opus != null && audioChannels == e.channels) return
             opus?.close()
-            speaker?.close()
+            sound?.close() ?: speaker?.close()
             audioChannels = e.channels
             opus = CodecOpusDecoder().takeIf { it.open(48000, e.channels) }
             speaker = AudioTrackSink(soundDelay) { ui.note(it) }.takeIf { it.open(48000, e.channels) }
+            // Always synchronised with the other devices watching (core/WfssPlayout.kt).
+            sound = speaker?.let { SyncedSound(it, e.channels, 48000, soundDelay, it.aheadUs) }
             if (opus == null) ui.note("sound: the Opus decoder of this device did not open")
         }
     }
 
     override fun onAudioFrame(e: WfssEvent.AudioFrame) {
-        val (d, sp) = synchronized(lock) { opus to speaker }
-        if (d == null || sp == null || muted) {
+        val arrived = playoutNowUs()
+        val (d, so) = synchronized(lock) { opus to sound }
+        if (d == null || so == null || muted) {
             e.opus.fill(0)
             return
         }
         val frames = d.decode(e.opus, 0, e.opus.size, pcm)
-        if (frames > 0) sp.write(pcm, frames * audioChannels)
+        if (frames > 0) so.push(e.captureUs, arrived, pcm, frames)
         e.opus.fill(0)
     }
 
@@ -357,16 +363,20 @@ class Viewer(
         var d: SurfaceDecoder? = null
         var o: CodecOpusDecoder? = null
         var sp: AudioTrackSink? = null
+        var so: SyncedSound? = null
         synchronized(lock) {
             if (!running) return
             running = false
             d = decoder
             o = opus
             sp = speaker
+            so = sound
             decoder = null
             opus = null
             speaker = null
+            sound = null
         }
+        runCatching { so?.close() }
         if (Protocol.rx === this) Protocol.rx = null
         runCatching { d?.stop() }
         runCatching { o?.close() }

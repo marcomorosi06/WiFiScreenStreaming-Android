@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108"
+    android:name="root">
+    <group
+        android:name="shapeAGroup"
+        android:pivotX="45"
+        android:pivotY="63">
+        <path
+            android:name="shapeA"
+            android:pathData="M45.00,47.66C45.00,47.66 45.00,47.66 45.00,47.66L45.55,47.23C49.87,43.91 55.99,44.31 59.84,48.16L59.84,48.16C63.69,52.01 64.09,58.13 60.77,62.45L60.34,63.00C60.34,63.00 60.34,63.00 60.34,63.00L60.77,63.55C64.09,67.87 63.69,73.99 59.84,77.84L59.84,77.84C55.99,81.69 49.87,82.09 45.55,78.77L45.00,78.34C45.00,78.34 45.00,78.34 45.00,78.34L44.45,78.77C40.13,82.09 34.01,81.69 30.16,77.84L30.16,77.84C26.31,73.99 25.91,67.87 29.23,63.55L29.66,63.00C29.66,63.00 29.66,63.00 29.66,63.00L29.23,62.45C25.91,58.13 26.31,52.01 30.16,48.16L30.16,48.16C34.01,44.31 40.13,43.91 44.45,47.23Z"
+            android:fillColor="@color/splash_icon_bg_app"/>
+    </group>
+    <group
+        android:name="shapeBGroup"
+        android:pivotX="64"
+        android:pivotY="45">
+        <path
+            android:name="shapeB"
+            android:pathData="M77.88,40.44C80.39,42.96 80.39,47.04 77.88,49.56L77.88,49.56C76.85,50.59 76.20,51.94 76.03,53.39L76.03,53.39C75.63,56.92 72.44,59.47 68.90,59.07L68.90,59.07C67.45,58.91 65.99,59.25 64.76,60.02L64.76,60.02C61.74,61.91 57.77,61.00 55.87,57.99L55.87,57.99C55.09,56.76 53.92,55.83 52.55,55.34L52.55,55.34C49.19,54.16 47.42,50.49 48.59,47.12L48.59,47.12C49.07,45.75 49.07,44.25 48.59,42.88L48.59,42.88C47.42,39.51 49.19,35.84 52.55,34.66L52.55,34.66C53.92,34.17 55.09,33.24 55.87,32.01L55.87,32.01C57.77,29.00 61.74,28.09 64.76,29.98L64.76,29.98C65.99,30.75 67.45,31.09 68.90,30.93L68.90,30.93C72.44,30.53 75.63,33.08 76.03,36.61L76.03,36.61C76.20,38.06 76.85,39.41 77.88,40.44Z"
+            android:fillColor="@color/splash_accent_app"
+            android:fillAlpha="0.35"/>
+    </group>
+    <!-- The program's icon (the screen with the WiFi waves), in the splash colours. Smaller than on
+         the launcher: the splash draws its icon much larger, and the exit zooms it further. -->
+    <group
+        android:name="logoGroup"
+        android:pivotX="54"
+        android:pivotY="54">
+        <group
+            android:scaleX="0.11"
+            android:scaleY="0.11"
+            android:translateX="25.84"
+            android:translateY="25.40">
+            <path android:fillColor="@color/splash_accent_app" android:pathData="M168,128H344A68,68 0,0 1,412,196V276A68,68 0,0 1,344,344H168A68,68 0,0 1,100,276V196A68,68 0,0 1,168,128Z"/>
+            <path android:fillColor="@color/splash_accent_app" android:pathData="M207,362H305A15,15 0,0 1,320,377V377A15,15 0,0 1,305,392H207A15,15 0,0 1,192,377V377A15,15 0,0 1,207,362Z"/>
+            <path android:strokeColor="@color/splash_icon_bg_app" android:strokeWidth="26" android:strokeLineCap="round" android:pathData="M227.7,269.7A40,40 0,0 1,284.3,269.7"/>
+            <path android:strokeColor="@color/splash_icon_bg_app" android:strokeWidth="26" android:strokeLineCap="round" android:pathData="M199.4,241.4A80,80 0,0 1,312.6,241.4"/>
+            <path android:strokeColor="@color/splash_icon_bg_app" android:strokeWidth="26" android:strokeLineCap="round" android:pathData="M171.1,213.1A120,120 0,0 1,340.9,213.1"/>
+            <path android:fillColor="@color/splash_icon_bg_app" android:pathData="M235,298A21,21 0,1 0,277,298A21,21 0,1 0,235,298Z"/>
+        </group>
+    </group>
+</vector>

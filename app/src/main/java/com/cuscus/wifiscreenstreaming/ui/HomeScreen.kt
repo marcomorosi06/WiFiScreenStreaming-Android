@@ -58,7 +58,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.cuscus.wifiscreenstreaming.core.WfssBeacon
 import com.cuscus.wifiscreenstreaming.core.WfssPair
 import com.cuscus.wifiscreenstreaming.core.WfssViewer
@@ -76,6 +75,8 @@ import com.cuscus.wifiscreenstreaming.ui.theme.WiFiScreenStreamingTheme
 class HomeActions(
     // Watching another device (R).
     val watch: (WfssPair) -> Unit = {},
+    /** Stops the session being opened (looking, waiting for the yes) or watched. */
+    val stopWatching: () -> Unit = {},
     val pairWay: (PairWay?) -> Unit = {},
     val pairWithCode: (String, Boolean) -> Unit = { _, _ -> },
     val pairWithPin: (WfssBeacon, String, Boolean) -> Unit = { _, _, _ -> },
@@ -151,7 +152,7 @@ private fun Home(state: HomeState, actions: HomeActions) {
         StatusHero(
             status = status,
             headline = if (send) state.castHeadline else state.headline,
-            note = if (send) sendNote(state) else state.note
+            note = if (send) sendNote(state) else receiveNote(state)
         )
 
         ModeSwitch(mode = state.mode, sharing = state.castRunning, onMode = { state.mode = it })
@@ -176,6 +177,22 @@ private fun Home(state: HomeState, actions: HomeActions) {
 }
 
 /** The line under the headline on the send side. */
+/**
+ * What the receiving side says under its headline: in words for the
+ * person. The technical events (keys, protocol, codecs) are in Settings >
+ * Diagnostics, never here.
+ */
+private fun receiveNote(state: HomeState): String = when (state.phase) {
+    Phase.Idle -> when {
+        state.protocolError != null -> "Something does not work on this device: Settings > Diagnostics says what."
+        state.pairs.isEmpty() -> "Pair a PC or a device first: with a code, or with a PIN."
+        else -> "Pick a device to watch its screen."
+    }
+    Phase.Live -> ""
+    // Looking, waiting for the yes, and why a session ended: said by the session itself, in plain words.
+    else -> state.note.replaceFirstChar { it.uppercase() }
+}
+
 private fun sendNote(state: HomeState): String = when {
     !state.castRunning -> "Show this screen on a paired PC or device of the local network."
     state.admitted.isNotEmpty() -> "Paired, encrypted. They can watch, nothing else."
@@ -196,21 +213,10 @@ private fun TopRow(state: HomeState, actions: HomeActions) {
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = when {
-                    state.mode == Mode.Send && state.castRunning -> "SHARING"
-                    state.mode == Mode.Send -> "SEND"
-                    else -> "RECEIVE"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Black,
-                letterSpacing = 2.sp,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Text(
                 text = "WiFi Screen Streaming",
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurface
             )
         }
         FilledTonalIconButton(

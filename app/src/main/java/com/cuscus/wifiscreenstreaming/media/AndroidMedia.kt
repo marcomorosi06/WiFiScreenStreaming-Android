@@ -415,6 +415,15 @@ class AudioTrackSink(private val delayMs: Int = 80, private val onStatus: (Strin
     private var silence = ShortArray(0)
     private var target = 0
 
+    /**
+     * What the speakers need written ahead not to run dry, microseconds: the
+     * smallest buffer of the device, at least 25 ms (WiFi Audio Streaming
+     * keeps its track at the device minimum for the same reason).
+     */
+    @Volatile
+    var aheadUs = 25_000L
+        private set
+
     override fun open(sampleRate: Int, channels: Int): Boolean {
         close()
         this.rate = sampleRate
@@ -422,9 +431,13 @@ class AudioTrackSink(private val delayMs: Int = 80, private val onStatus: (Strin
         return try {
             val mask = if (channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
             target = sampleRate * delayMs.coerceIn(20, 500) / 1000
+            val minimum = AudioTrack.getMinBufferSize(sampleRate, mask, AudioFormat.ENCODING_PCM_16BIT)
+            val minimumFrames = maxOf(0, minimum) / (channels * 2)
+            aheadUs = maxOf(25_000L, minimumFrames * 1_000_000L / sampleRate)
+            // Room for what is written ahead and one block more, whatever the delay set.
+            target = maxOf(target, minimumFrames + sampleRate / 100)
             // Twice the target, at least 100 ms: the track never refuses what the target allows.
             val bytes = maxOf(target * 2, sampleRate / 10) * channels * 2
-            val minimum = AudioTrack.getMinBufferSize(sampleRate, mask, AudioFormat.ENCODING_PCM_16BIT)
             val made = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
@@ -585,7 +598,16 @@ class CodecOpusEncoder : WfssOpusEncoder {
     // call later, or two at once. They wait here, in order, until encode()
     // and next() hand them out.
     private val ready = ArrayDeque<ByteArray>()
+    private val readyPts = ArrayDeque<Long>()
     private var dropped = 0
+
+    /**
+     * Sample index of the packet last handed out by encode() or next(). The
+     * index of each frame travels through the encoder as its presentation
+     * time, so packets that come out late or in bursts keep their own place.
+     */
+    var position = 0L
+        private set
 
     override fun open(bitrate: Long, channels: Int, lossProtection: Boolean): Boolean {
         close()
@@ -609,16 +631,23 @@ class CodecOpusEncoder : WfssOpusEncoder {
             codec = made
             pts = 0
             ready.clear()
+            readyPts.clear()
             true
         } catch (e: Exception) {
             false
         }
     }
 
-    override fun encode(pcm: ShortArray, out: ByteArray, outOffset: Int, outLimit: Int): Int {
+    override fun encode(pcm: ShortArray, out: ByteArray, outOffset: Int, outLimit: Int): Int =
+        encodeAt(pts * 48000L / 1_000_000L, pcm, out, outOffset, outLimit)
+
+    /** Encodes the frame that starts at sample [at] of the stream (a multiple of 960). */
+    fun encodeAt(at: Long, pcm: ShortArray, out: ByteArray, outOffset: Int, outLimit: Int): Int {
         val active = codec ?: return 0
         val count = FRAMES * channels
         if (pcm.size < count) return 0
+        // A frame the encoder does not take is a gap in the positions, never a shift.
+        pts = at * 1_000_000L / 48000L
         return try {
             val index = active.dequeueInputBuffer(10_000)
             if (index >= 0) {
@@ -627,11 +656,11 @@ class CodecOpusEncoder : WfssOpusEncoder {
                     buffer.clear()
                     buffer.order(ByteOrder.nativeOrder()).asShortBuffer().put(pcm, 0, count)
                     active.queueInputBuffer(index, 0, count * 2, pts, 0)
-                    pts += FRAMES * 1_000_000L / 48000
                 } else {
                     active.queueInputBuffer(index, 0, 0, pts, 0)
                 }
             }
+            pts += FRAMES * 1_000_000L / 48000
             // Everything the encoder has finished, without waiting when a
             // packet is already there to hand out.
             while (true) {
@@ -644,9 +673,11 @@ class CodecOpusEncoder : WfssOpusEncoder {
                     val bytes = ByteArray(info.size)
                     packet.get(bytes)
                     ready.addLast(bytes)
+                    readyPts.addLast(info.presentationTimeUs)
                     // Never more than a few frames late: older packets go.
                     while (ready.size > MAX_WAITING) {
                         ready.removeFirst().fill(0)
+                        readyPts.removeFirst()
                         dropped++
                     }
                 }
@@ -665,6 +696,10 @@ class CodecOpusEncoder : WfssOpusEncoder {
      */
     fun next(out: ByteArray, outOffset: Int, outLimit: Int): Int {
         val next = ready.removeFirstOrNull() ?: return 0
+        // Rounded to the frame: some encoders move the times by their own delay.
+        val frame = (readyPts.removeFirstOrNull() ?: 0L) * 48000L / 1_000_000L
+        val at = (frame + FRAMES / 2) / FRAMES * FRAMES
+        position = if (at > position || position == 0L && at == 0L) at else position + FRAMES
         if (next.size > outLimit || outOffset + next.size > out.size) {
             next.fill(0)
             dropped++
@@ -685,7 +720,9 @@ class CodecOpusEncoder : WfssOpusEncoder {
     override fun close() {
         ready.forEach { it.fill(0) }
         ready.clear()
+        readyPts.clear()
         dropped = 0
+        position = 0L
         val active = codec ?: return
         codec = null
         runCatching { active.stop() }

@@ -79,7 +79,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.graphics.shapes.Morph
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -334,30 +333,12 @@ private fun StatusPill(
     onContainer: androidx.compose.ui.graphics.Color,
     accent: androidx.compose.ui.graphics.Color
 ) {
-    val active = status.motif == Motif.Spin || status.motif == Motif.Breathe
-    val ambient = Motion.ambient()
-    val beat = remember { Animatable(1f) }
-    LaunchedEffect(active, ambient) {
-        if (!active || ambient < 1f) {
-            beat.snapTo(1f)
-            return@LaunchedEffect
-        }
-        while (true) {
-            beat.animateTo(0.35f, tween(650))
-            beat.animateTo(1f, tween(650))
-        }
-    }
     Surface(shape = CircleShape, color = container, contentColor = onContainer) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            modifier = Modifier.padding(start = 12.dp, end = 16.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .graphicsLayer { alpha = beat.value }
-                    .background(accent, CircleShape)
-            )
+            Icon(status.icon, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             AnimatedContent(
                 targetState = status.label,
@@ -367,7 +348,7 @@ private fun StatusPill(
                 },
                 label = "pill"
             ) { label ->
-                Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Black, letterSpacing = 1.4.sp)
+                Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -376,7 +357,7 @@ private fun StatusPill(
 /**
  * Receive or Send. The indicator slides with a spatial spring and stretches
  * on the way, as if it were pulled; each step is a selector tick. While this
- * screen is being shared a dot pulses on Send, whatever side is shown.
+ * screen is being shared, Send reads Sharing, whatever side is shown.
  */
 @Composable
 fun ModeSwitch(mode: Mode, sharing: Boolean, onMode: (Mode) -> Unit, modifier: Modifier = Modifier) {
@@ -418,7 +399,6 @@ fun ModeSwitch(mode: Mode, sharing: Boolean, onMode: (Mode) -> Unit, modifier: M
                     label = "Receive",
                     icon = Icons.Rounded.Download,
                     selected = mode == Mode.Receive,
-                    live = false,
                     onClick = {
                         if (mode != Mode.Receive) touch.segment()
                         onMode(Mode.Receive)
@@ -426,10 +406,9 @@ fun ModeSwitch(mode: Mode, sharing: Boolean, onMode: (Mode) -> Unit, modifier: M
                     modifier = Modifier.weight(1f)
                 )
                 ModeSegment(
-                    label = "Send",
+                    label = if (sharing) "Sharing" else "Send",
                     icon = Icons.Rounded.Upload,
                     selected = mode == Mode.Send,
-                    live = sharing,
                     onClick = {
                         if (mode != Mode.Send) touch.segment()
                         onMode(Mode.Send)
@@ -446,7 +425,6 @@ private fun ModeSegment(
     label: String,
     icon: ImageVector,
     selected: Boolean,
-    live: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -485,38 +463,8 @@ private fun ModeSegment(
             )
             Spacer(Modifier.width(8.dp))
             Text(label, color = tint, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            if (live) {
-                Spacer(Modifier.width(8.dp))
-                LiveDot(if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.error)
-            }
         }
     }
-}
-
-/** A dot that beats: something is live. Still with calm motion. */
-@Composable
-fun LiveDot(color: androidx.compose.ui.graphics.Color, modifier: Modifier = Modifier) {
-    val ambient = Motion.ambient()
-    val beat = remember { Animatable(1f) }
-    LaunchedEffect(ambient) {
-        if (ambient < 1f) {
-            beat.snapTo(1f)
-            return@LaunchedEffect
-        }
-        while (true) {
-            beat.animateTo(1.45f, tween(520))
-            beat.animateTo(1f, tween(520))
-        }
-    }
-    Box(
-        modifier = modifier
-            .size(8.dp)
-            .graphicsLayer {
-                scaleX = beat.value
-                scaleY = beat.value
-            }
-            .background(color, CircleShape)
-    )
 }
 
 /** The haptics of states that change by themselves, wherever the person is in the application. */

@@ -298,6 +298,17 @@ private fun SendLive(state: HomeState, actions: HomeActions) {
             shown?.let { StatsGrid(it) }
         }
 
+        // Where the sound is, in words: ready, being sent, or why not.
+        AnimatedVisibility(
+            visible = state.castSound.isNotEmpty(),
+            enter = expandVertically(Motion.defaultSpatial()) + fadeIn(),
+            exit = shrinkVertically(Motion.defaultSpatial()) + fadeOut()
+        ) {
+            Panel(color = MaterialTheme.colorScheme.surfaceContainerHigh, corner = 20.dp) {
+                InfoRow(Icons.Rounded.GraphicEq, "Sound", state.castSound, modifier = Modifier.padding(14.dp))
+            }
+        }
+
         PausedCard(state, actions)
 
         PairingCard(state, actions)
@@ -511,10 +522,11 @@ private fun NetworkCard(state: HomeState) {
             if (state.castAddresses.isEmpty()) {
                 InfoRow(Icons.Rounded.WifiOff, "No local network right now", "Join a WiFi network, or turn on the hotspot or USB tethering.")
             } else {
+                // The addresses are for those who dig: Settings > Diagnostics, Events.
                 InfoRow(
                     Icons.Rounded.Lan,
-                    state.castAddresses.joinToString("  "),
-                    "A paired device finds this one by itself, with probes only the two of them can make: nothing is announced."
+                    "Ready on the local network",
+                    "Your paired devices find this one by themselves."
                 )
             }
         }

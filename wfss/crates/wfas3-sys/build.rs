@@ -249,6 +249,10 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
                 .to_str()
                 .unwrap_or_else(|| fail("non UTF-8 path"))
                 .to_string();
+            // The manifest writes paths with '/': on Windows the parts are
+            // joined with '\', which would never match.
+            #[cfg(windows)]
+            let rel = rel.replace('\\', "/");
             out.push(rel);
         } else {
             fail(&format!("special file in wfas-v3/: {}", p.display()));

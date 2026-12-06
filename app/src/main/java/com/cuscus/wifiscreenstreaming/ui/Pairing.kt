@@ -69,6 +69,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.graphics.shapes.Morph
 import androidx.compose.material.icons.rounded.Pin
 import androidx.compose.material.icons.rounded.QrCode
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
@@ -228,6 +229,12 @@ fun QuestionDialog(asked: Asked, onAnswer: (Boolean) -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            } else {
+                Text(
+                    "It used the code of this window (scanned or typed): there are no digits to compare. Say Pair if it is the device you expect.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
             Text(
                 "A paired device may then ask to watch this screen; you decide for each one what it may do (Settings, Paired devices).",
@@ -258,19 +265,23 @@ fun WindowContent(window: PairWindow, tone: Tone) {
             color = tone.onContainer.copy(alpha = 0.85f)
         )
     } else {
-        Overline("Type this code on the other device", color = tone.onContainer)
+        Overline("Scan this code with the other device", color = tone.onContainer)
+        if (window.qr.isNotEmpty()) {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                QrImage(window.qr, Modifier.fillMaxWidth(0.72f))
+            }
+        }
+        Text(
+            "On a phone: Receive > With a code > Scan. On a PC, or without a camera, type it:",
+            style = MaterialTheme.typography.bodySmall,
+            color = tone.onContainer.copy(alpha = 0.85f)
+        )
         Text(
             window.text,
             style = MaterialTheme.typography.titleMedium,
             fontFamily = FontFamily.Monospace,
             fontWeight = FontWeight.SemiBold,
             color = tone.onContainer
-        )
-        Text(
-            "On the other device: Watch > Type its code on a PC, Receive > With a code on a phone. Only a device that " +
-                "holds this code can find this window; a photo of it is not enough to sit in the middle.",
-            style = MaterialTheme.typography.bodySmall,
-            color = tone.onContainer.copy(alpha = 0.85f)
         )
     }
     Text(
@@ -285,14 +296,31 @@ fun WindowContent(window: PairWindow, tone: Tone) {
 fun CodeEntryDialog(onPair: (String, Boolean) -> Unit, onClose: () -> Unit) {
     var code by remember { mutableStateOf("") }
     var guest by remember { mutableStateOf(false) }
+    var scanning by remember { mutableStateOf(false) }
     val touch = rememberAppHaptics()
     val letters = code.count { it.isLetterOrDigit() }
+    if (scanning) {
+        // The text of the QR goes to pairing as it is: the host checks it like a typed code.
+        QrScanner(
+            onCode = { text ->
+                scanning = false
+                onPair(text, guest)
+            },
+            onClose = { scanning = false }
+        )
+    }
     AskDialog(
         status = Statuses.Pairing,
         title = "Pair with a code",
-        detail = "On the other device, while it shares: Show a code. Type its 52 characters here; dashes and spaces do not matter.",
+        detail = "On the other device, while it shares: Show a code. Scan it with the camera, or type its 52 characters; dashes and spaces do not matter.",
         onDismiss = onClose
     ) {
+        BigButton(
+            text = "Scan the code",
+            icon = Icons.Rounded.QrCodeScanner,
+            onClick = { touch.tap(); scanning = true },
+            modifier = Modifier.fillMaxWidth()
+        )
         OutlinedTextField(
             value = code,
             onValueChange = { text -> code = text.uppercase().filter { c -> c.isLetterOrDigit() || c == '-' || c == ' ' || c == ':' }.take(80) },
@@ -434,8 +462,7 @@ fun ClientPairingDialog(pairing: ClientPairing, onSame: (Boolean) -> Unit, onClo
         "compare" -> AskDialog(
             status = Statuses.Pairing,
             title = "Same six digits on the other device?",
-            detail = if (pairing.pin) "Say yes only if the other device shows exactly these digits. If they differ, someone is sitting in the middle." else
-                "With a code the check is already made; the digits are shown to compare all the same.",
+            detail = "Say yes only if the other device shows exactly these digits. If they differ, someone is sitting in the middle.",
             onDismiss = { touch.reject(); onSame(false) }
         ) {
             CodeTiles("%06d".format(pairing.code ?: 0), 3, violet.accent, violet.container, Modifier.fillMaxWidth(), tile = 40.dp)
@@ -460,8 +487,10 @@ fun ClientPairingDialog(pairing: ClientPairing, onSame: (Boolean) -> Unit, onClo
             title = if (pairing.stage == "waiting") "Waiting for the other device" else "Pairing",
             detail = if (pairing.stage == "waiting") {
                 "The pairing starts when the window of the other device is found on this network."
-            } else {
+            } else if (pairing.pin) {
                 "The other device asks its person; then both screens show six digits."
+            } else {
+                "Say yes on the other device, and you are done. With a code there are no digits to compare: the code itself proves it is that device."
             },
             onDismiss = {}
         ) {

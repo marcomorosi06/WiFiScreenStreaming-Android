@@ -107,6 +107,8 @@ import com.cuscus.wifiscreenstreaming.input.PointerMode
 import com.cuscus.wifiscreenstreaming.input.Pinch
 import com.cuscus.wifiscreenstreaming.input.Gestures
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.layout.height
+import androidx.compose.animation.animateContentSize
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -359,14 +361,53 @@ fun SettingsScreen(state: HomeState, actions: HomeActions) {
                             "over USB (adb logcat -s WFSS); never to a file. Off by default.",
                         checked = state.techLog,
                         onChange = actions.techLog,
-                        place = Place.Single
+                        place = Place.First
                     )
+                    EventsRow(state.events)
                 }
             }
 
             item(key = "about") {
                 Section(Icons.Rounded.Info, "About", Hue.Neutral) {
                     About()
+                }
+            }
+        }
+    }
+}
+
+/**
+ * What happened in this run (the events of the host and of the sharing),
+ * newest last: folded under one line, and selectable to copy. In memory
+ * only, gone when the app closes. The home screens never show these.
+ */
+@Composable
+private fun EventsRow(events: List<String>) {
+    val touch = rememberAppHaptics()
+    var shown by remember { mutableStateOf(false) }
+    Surface(
+        onClick = { touch.tap(); shown = !shown },
+        shape = Place.Last.shape(),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(16.dp).animateContentSize(Motion.defaultSpatial())) {
+            Text("Events", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                if (shown) "Newest last. Long-press to select and copy. Kept in memory only."
+                else "${events.size} in this run: keys, connections, sound, errors",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (shown) {
+                Spacer(Modifier.height(10.dp))
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (events.isEmpty()) Text("Nothing yet.", style = MaterialTheme.typography.bodySmall)
+                        for (line in events.takeLast(80)) {
+                            Text(line, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                 }
             }
         }

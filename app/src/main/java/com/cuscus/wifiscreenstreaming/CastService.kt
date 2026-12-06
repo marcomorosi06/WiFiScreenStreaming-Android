@@ -40,7 +40,9 @@ import com.cuscus.wifiscreenstreaming.core.WfssEvent
 import com.cuscus.wifiscreenstreaming.core.WfssFrameSink
 import com.cuscus.wifiscreenstreaming.core.WfssHost
 import com.cuscus.wifiscreenstreaming.core.WfssLog
+import com.cuscus.wifiscreenstreaming.core.CaptureCatchUp
 import com.cuscus.wifiscreenstreaming.core.PcmFramer
+import com.cuscus.wifiscreenstreaming.core.SampleClock
 import com.cuscus.wifiscreenstreaming.media.AndroidCodecs
 import com.cuscus.wifiscreenstreaming.media.AnnexB
 import com.cuscus.wifiscreenstreaming.media.CodecOpusEncoder
@@ -76,6 +78,12 @@ object Cast {
     @Volatile var sound = false
     @Volatile var note = ""
 
+    /** Where the sound is, in words for the person (not technical): shown under Sound while sharing. */
+    @Volatile var soundNote = ""
+
+    /** Why the sharing could not start, in words for the person; empty otherwise. */
+    @Volatile var problem = ""
+
     /** When the first viewer of now began (System.currentTimeMillis), 0 when nobody watches. */
     @Volatile var watchingSince = 0L
 
@@ -100,6 +108,7 @@ object Cast {
         running = false
         stats = null
         sound = false
+        soundNote = ""
         watchingSince = 0L
         changed()
     }
@@ -208,6 +217,8 @@ class CastService : Service(), ProtocolTx {
         } catch (e: Exception) {
             // The system may refuse, for instance when the grant arrives with the application in the background.
             Cast.say("the system refused to start the sharing: ${e.message ?: e.javaClass.simpleName}")
+            Cast.problem = "Android did not let the sharing start. Open the app and try again."
+            Cast.changed()
             stopSelf()
             return
         }
@@ -285,12 +296,23 @@ class CastService : Service(), ProtocolTx {
         made.setPaused(true)
 
         withSound = soundPossible()
+        Cast.problem = ""
         running = true
         Cast.running = true
         Cast.sound = withSound
         Protocol.tx = this
         tellCaps()
         host.sharing(true)
+        // For those who dig (Settings > Diagnostics, Events): the home shows no addresses.
+        Protocol.addresses().takeIf { it.isNotEmpty() }?.let { Cast.say("addresses of this device on the local network: " + it.joinToString("  ")) }
+        if (withSound) {
+            // As WiFi Audio Streaming does: the speakers of this device are
+            // silent from the start of a sharing with sound until its end,
+            // whatever the viewers do (the capture is taken before the volume).
+            LocalMute.mute(this)
+            Cast.soundNote = "Ready: it goes to every device that watches with its sound on" +
+                if (LocalMute.wanted(this)) ". This device stays silent until you stop." else "."
+        }
         awake.hold()
         probes = runCatching {
             getSystemService(android.net.wifi.WifiManager::class.java)?.createMulticastLock("wfss:probes")?.apply {
@@ -321,21 +343,25 @@ class CastService : Service(), ProtocolTx {
     }
 
     private fun soundPossible(): Boolean {
-        if (!getSharedPreferences("wss", Context.MODE_PRIVATE).getBoolean("txSound", false)) {
-            Cast.say("sound: off. Turn on Sound before Start sharing to send what this device plays.")
+        fun no(log: String, person: String): Boolean {
+            Cast.say(log)
+            Cast.soundNote = person
             return false
+        }
+        if (!getSharedPreferences("wss", Context.MODE_PRIVATE).getBoolean("txSound", false)) {
+            return no("sound: off. Turn on Sound before Start sharing to send what this device plays.", "")
         }
         if (Build.VERSION.SDK_INT < 29) {
-            Cast.say("sound: this Android version cannot capture what the device plays (it needs Android 10)")
-            return false
+            return no("sound: this Android version cannot capture what the device plays (it needs Android 10)", "Not sent: Android 10 or later is needed.")
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            Cast.say("sound: off, the permission to capture the sound of this device was not given")
-            return false
+            return no(
+                "sound: off, the permission to capture the sound of this device was not given",
+                "Not sent: Android's permission to capture the sound was not given. Stop, then Start sharing and allow it."
+            )
         }
         if (!AndroidCodecs.opusEncoder) {
-            Cast.say("sound: off, this device has no Opus encoder")
-            return false
+            return no("sound: off, this device has no Opus encoder", "Not sent: this device cannot compress sound.")
         }
         return true
     }
@@ -428,13 +454,10 @@ class CastService : Service(), ProtocolTx {
             audio?.stop()
             audio = null
             val p = projection
-            if (!e.on || !running || p == null || Build.VERSION.SDK_INT < 29) {
-                LocalMute.restore(this)
-                return
-            }
+            // The volume is given back only when the sharing stops (shutdown), as
+            // WiFi Audio Streaming does: a new epoch of sound does not unmute.
+            if (!e.on || !running || p == null || Build.VERSION.SDK_INT < 29) return
             audio = AudioPump(PlaybackAudioSource(p, 48000, 2), e).also { it.start() }
-            // Like WiFi Audio Streaming: the speakers of this device are silent
-            // while its sound is sent (the capture is taken before the volume).
             LocalMute.mute(this)
         }
     }
@@ -442,6 +465,14 @@ class CastService : Service(), ProtocolTx {
     // ------------------------------------------------------------ stopping
 
     private fun shutdown(reason: String) {
+        // What the person reads on the Send side; the reason itself goes to the events.
+        Cast.problem = when (reason) {
+            "no protocol" -> "This device could not start its secure connection. See Settings > Diagnostics."
+            "no projection" -> "Android did not give the screen to share."
+            "no virtual display" -> "Android refused to mirror the screen."
+            "no encoder" -> "This device cannot compress video."
+            else -> ""
+        }
         val was = running
         running = false
         if (Protocol.tx === this) Protocol.tx = null
@@ -493,7 +524,7 @@ class CastService : Service(), ProtocolTx {
      * The sound of this device to the host: 20 ms frames of 48 kHz samples,
      * encoded with Opus at the parameters of the epoch in use (section 19.5).
      */
-    private class AudioPump(private val capture: WfssAudioCapture, private val epoch: WfssEvent.AudioEncoder) {
+    private inner class AudioPump(private val capture: WfssAudioCapture, private val epoch: WfssEvent.AudioEncoder) {
         @Volatile
         private var running = false
         private var thread: Thread? = null
@@ -512,25 +543,51 @@ class CastService : Service(), ProtocolTx {
             val encoder = CodecOpusEncoder()
             if (!capture.start()) {
                 Cast.say("sound: the capture did not start: ${capture.lastError}")
+                Cast.soundNote = "Not sent: Android did not let this app capture the sound."
+                Cast.changed()
                 return
             }
             if (!encoder.open(epoch.bitrate.toLong(), epoch.channels, false)) {
                 Cast.say("sound: the Opus encoder did not open")
+                Cast.soundNote = "Not sent: the sound could not be compressed on this device."
+                Cast.changed()
                 capture.stop()
                 return
             }
             val framer = PcmFramer(2)
             val mono = ShortArray(960)
             val packet = ByteArray(1500)
-            var position = 0L
+            // Sample index of the next frame. It goes through the encoder with
+            // the frame, and the capture instant of each packet comes from it
+            // (core/WfssPlayout.kt, SampleClock), not from the time the packet
+            // leaves the encoder: those come in bursts, and a synchronised
+            // receiver would drop or delay the sound by as much.
+            var next = 0L
+            var total = 0L
+            val clock = SampleClock(48000)
+            val catchUp = CaptureCatchUp()
             var sent = 0
             var empty = 0
+            var skipped = 0L
             Cast.say("sound: sent, Opus ${epoch.bitrate / 1000} kbit/s, ${if (epoch.channels == 1) "mono" else "stereo"}")
             try {
                 while (running) {
                     val samples = capture.read()
                     if (samples == null || samples.isEmpty()) {
                         Thread.sleep(5)
+                        continue
+                    }
+                    // The raw clock of the host, the clock of the capture instants.
+                    val now = WfssHost.nowUs()
+                    total += samples.size / 2
+                    clock.read(total, now)
+                    if (catchUp.skip(clock.backlogUs(total, now))) {
+                        // Sound that waited too long in the capture is skipped, so
+                        // that the delay does not stay: a gap in the positions.
+                        skipped += samples.size / 2
+                        samples.fill(0)
+                        framer.wipe()
+                        next = total
                         continue
                     }
                     framer.push(samples) { frame ->
@@ -540,20 +597,27 @@ class CastService : Service(), ProtocolTx {
                         } else {
                             frame
                         }
-                        // The position counts the packets out of the encoder
-                        // (960 samples each), and those it left out.
-                        var n = encoder.encode(pcm, packet, 0, packet.size)
+                        var n = encoder.encodeAt(next, pcm, packet, 0, packet.size)
+                        next += 960
                         if (n <= 0) empty++
                         while (n > 0) {
-                            Protocol.host?.audio(epoch.epoch, position, WfssHost.nowUs(), packet.copyOf(n))
+                            val position = encoder.position
+                            Protocol.host?.audio(epoch.epoch, position, clock.instantUs(position), packet.copyOf(n))
+                            if (sent == 0) {
+                                Cast.soundNote = "Being sent with the picture." +
+                                    if (LocalMute.wanted(this@CastService)) " This device stays silent until you stop." else ""
+                                Cast.changed()
+                            }
                             sent++
-                            position += 960
                             n = encoder.next(packet, 0, packet.size)
                         }
-                        position += 960L * encoder.takeDropped()
+                        encoder.takeDropped()
                         packet.fill(0)
                         if ((sent + empty) % 250 == 0) {
-                            WfssLog.d("audio") { "epoch ${epoch.epoch}: $sent packets to the host, $empty frames without a packet" }
+                            WfssLog.d("audio") {
+                                "epoch ${epoch.epoch}: $sent packets to the host, $empty frames without a packet, " +
+                                    "${skipped / 48} ms skipped, last read ${clock.backlogUs(total, now) / 1000} ms old"
+                            }
                         }
                     }
                     samples.fill(0)
@@ -561,7 +625,11 @@ class CastService : Service(), ProtocolTx {
             } catch (e: InterruptedException) {
                 // stopping
             } catch (e: Exception) {
-                if (running) Cast.say("sound: the capture stopped: ${e.message}")
+                if (running) {
+                    Cast.say("sound: the capture stopped: ${e.message}")
+                    Cast.soundNote = "Stopped: Android ended the capture of the sound."
+                    Cast.changed()
+                }
             } finally {
                 framer.wipe()
                 mono.fill(0)

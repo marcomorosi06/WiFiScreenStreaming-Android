@@ -53,3 +53,47 @@ memory with its own loop of volatile writes, its documented fallback. No
 file of the bundle is changed. The bundle should handle Bionic itself
 (`__ANDROID__`) in a later publication.
 
+## 6. One each: one picture for several screens (outside the specification)
+
+Not a change of the protocol. Section 26 gives every viewer of a sharing
+the same picture. The desktop in One each sends a screen for every device
+in that one picture, side by side (its DEVIATIONS 9); this application
+shows only its own part. The convention belongs to the two applications:
+cells of one size, exactly 16:9, in one row, at most 4, the cell of a
+device added at the end and never moved while it watches. The picture
+carries nothing else, so the row is recognised by its shape
+(`core/MosaicView`) and the own cell is the last one of the first picture
+that stays the same for 1.2 s. When that guess is wrong (two devices let
+in at the same moment, a free cell given in a full row), or a single
+32:9 screen looks like a row of two, the person picks the cell, or the
+whole picture, in the overview. Every device receives the screens of the
+others too: the encryption of WFSS protects them on the network, not from
+the other viewers. To keep the own screen sharp, a session asks for a
+picture up to 4096 wide (the host of the PC takes the smallest wish of all
+its viewers), not only for the width of this screen.
+
+## 7. Sound in time on every device watching (outside the specification)
+
+WFSS has no exchange that compares the clocks of the two ends (sections 20
+and 21), so the synchronised playback of WFAS v3 (section 10.6) cannot be
+used as written. The two applications do it on their own, on the receiving
+side only, from what every AUDIO datagram already carries (the capture
+instant on the clock of the sharing device):
+
+- **The offset of the clocks** is the smallest (arrival - capture) seen:
+  the smallest of the first 10 s, then moved towards the smallest of each
+  second by at most 500 ppm, as WFAS v3 moves its estimate. It includes the
+  fastest path of the network, which is almost the same for every device
+  of one network: devices on very different paths (a VPN, a slow Wi-Fi
+  repeater) can be a few milliseconds apart.
+- **D** follows WFAS v3: lateness raises it (D + lateness + 5 ms, at most
+  200 ms), 30 s without lateness lower it by 5 ms. Its floor and start are
+  the sound delay of the settings (at least 30 ms). D is per device: a
+  device that had to raise it plays later than the others by the
+  difference until it comes down again. Devices with the same sound delay
+  stay in time.
+- **The time the output takes** to play what it holds is not known exactly
+  on every device (Bluetooth speakers above all): what the output still
+  holds is counted, what the hardware adds after it is not.
+- Nothing changes on the network: a device that does not do this still
+  plays the sound as it arrives.

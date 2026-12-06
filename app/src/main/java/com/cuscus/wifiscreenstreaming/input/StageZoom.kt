@@ -29,6 +29,10 @@ import kotlin.math.min
  * of the stage. The stage draws the picture with them (StageScreen), and
  * the touch surface uses the same numbers to know where the picture is.
  * While zoomed, the view follows the pointer so that it never leaves it.
+ * With One each (state.crop) the factor 1 fits the own cell instead of the
+ * whole picture, and the pan is measured from the centre of that cell; the
+ * picture placed here is still the whole one, so every position on it is
+ * a position on the picture of CONFIG.
  * Main thread only.
  */
 class StageZoom(private val state: HomeState) {
@@ -37,21 +41,34 @@ class StageZoom(private val state: HomeState) {
     var viewW = 0f
     var viewH = 0f
 
-    private fun fitted(): Pair<Float, Float>? {
+    /** The size of the whole picture at factor 1, when the part shown ([crop]) fits the stage. */
+    private fun fitted(crop: FloatArray = state.crop): Pair<Float, Float>? {
         val v = state.video ?: return null
         if (viewW <= 0f || viewH <= 0f || v.first <= 0 || v.second <= 0) return null
-        val s = min(viewW / v.first, viewH / v.second)
+        val cw = v.first * (crop[2] - crop[0])
+        val ch = v.second * (crop[3] - crop[1])
+        if (cw <= 0f || ch <= 0f) return null
+        val s = min(viewW / cw, viewH / ch)
         return (v.first * s) to (v.second * s)
     }
 
-    /** Where the picture is on the stage, in pixels. */
+    /** Where the whole picture is on the stage, in pixels. */
     fun picture(): RectF? {
-        val (fw, fh) = fitted() ?: return null
+        val crop = state.crop
+        val (fw, fh) = fitted(crop) ?: return null
         val w = fw * state.zoom
         val h = fh * state.zoom
-        val cx = viewW / 2f + state.panX
-        val cy = viewH / 2f + state.panY
-        return RectF(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f)
+        // The centre of the part shown sits at the centre of the stage, moved by the pan.
+        val left = viewW / 2f + state.panX - (crop[0] + crop[2]) / 2f * w
+        val top = viewH / 2f + state.panY - (crop[1] + crop[3]) / 2f * h
+        return RectF(left, top, left + w, top + h)
+    }
+
+    /** Where the part shown is on the stage, in pixels: the whole picture, or the own cell. */
+    fun shown(): RectF? {
+        val crop = state.crop
+        val r = picture() ?: return null
+        return RectF(r.left + crop[0] * r.width(), r.top + crop[1] * r.height(), r.left + crop[2] * r.width(), r.top + crop[3] * r.height())
     }
 
     /** Zooms by [factor], keeping the point under ([fx], [fy]) where it is. */
@@ -107,9 +124,10 @@ class StageZoom(private val state: HomeState) {
     }
 
     private fun clamp() {
-        val (fw, fh) = fitted() ?: return
-        val maxX = max(0f, (fw * state.zoom - viewW) / 2f)
-        val maxY = max(0f, (fh * state.zoom - viewH) / 2f)
+        val crop = state.crop
+        val (fw, fh) = fitted(crop) ?: return
+        val maxX = max(0f, (fw * (crop[2] - crop[0]) * state.zoom - viewW) / 2f)
+        val maxY = max(0f, (fh * (crop[3] - crop[1]) * state.zoom - viewH) / 2f)
         state.panX = state.panX.coerceIn(-maxX, maxX)
         state.panY = state.panY.coerceIn(-maxY, maxY)
     }

@@ -25,8 +25,9 @@ This application allows you to send your phone's screen to any device on the loc
 
 * **Watch** the screen of a paired PC or phone of the local network, with its sound, and ask to **control** it (the person there types a code shown here).
 * **Share** this device's screen to paired devices (Android 10 and later for the sound; turn on *Sound* before starting, and the device silences its own speakers while it sends). Android asks which screen or app to share; a notification stays up the whole time.
-* **Pair once** with a code or a PIN; after that a paired device is found on the network by itself.
+* **Pair once** by scanning a QR code, typing a code, or with a PIN; after that a paired device is found on the network by itself.
 * **Adaptive picture**: the sharing device chooses size, frame rate and bitrate for the network and the viewers.
+* **A screen of your own**: when a PC gives every device its own screen (One each, on the desktop app for Linux with KDE Plasma), this device shows only its own, finds it by itself, and lets you look at the others or at all of them.
 * **Modern Interface**: Built with Jetpack Compose and Material 3 guidelines.
 
 ---
@@ -36,10 +37,11 @@ This application allows you to send your phone's screen to any device on the loc
 * **Local network only.** The app uses only Wi-Fi, Ethernet, USB tethering and the hotspot (never mobile data or VPNs): TCP 14114 and UDP 14114 and 14115. It never connects to the Internet and looks no name up. (Android asks for the "Internet" permission for any socket, the local network included.)
 * **Nothing is announced.** A paired device finds this one with probes only the two of them can make; only a pairing window with a PIN sends a beacon, for two minutes.
 * **Nothing of a session is stored.** Screen, sound and input pass through memory and are gone when the session ends. No log, no history of devices or addresses.
-* **What is stored:** the settings, and the archive of WFSS (the pairs: their keys, chains, permissions and the names you gave them), encrypted with a key wrapped by the Android Keystore, in the secure hardware when the device has it. A guest pair is never written. Never backed up, never transferred. *Settings > Privacy* lists the files and erases them.
+* **What is stored:** the settings (with, for One each, a few numbers per paired PC: how many screens it had and whether you chose to see them all), and the archive of WFSS (the pairs: their keys, chains, permissions and the names you gave them), encrypted with a key wrapped by the Android Keystore, in the secure hardware when the device has it. A guest pair is never written. Never backed up, never transferred. *Settings > Privacy* lists the files and erases them.
 * **Nobody watches without your say.** Only paired devices (or a guest you approve for one session) can ask, each as you decided: never, ask every time, or always. A Yes works only after a second; no answer in 30 s is a no. Nobody can control this device.
 * **Encrypted and authenticated:** picture, sound and control (WFSS).
 * The other device's picture, the code and the PIN of a pairing are kept out of screenshots and the recent apps.
+* **The camera** is used only while you scan a pairing code: frames are looked at in memory and never kept, and the permission is asked only then.
 
 How it is built: [ARCHITECTURE.md](ARCHITECTURE.md). The protocol: [WFSS_PROTOCOL.md](WFSS_PROTOCOL.md).
 

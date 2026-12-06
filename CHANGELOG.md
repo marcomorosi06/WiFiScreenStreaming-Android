@@ -116,7 +116,150 @@ All notable changes to WiFi Screen Streaming (Android).
   and the details; the sound and Esc moved to the details and the row of
   keys.
 
+### Watching a PC in One each
+
+- A PC (Linux, KDE Plasma) in One each gives every device that watches a
+  screen of its own and sends them all in one picture, side by side
+  (no change of the protocol, DEVIATIONS 6). This device recognises the row
+  by its shape (`core/MosaicView`, shared with the desktop) and shows only
+  its own screen: the stage glides into it, and the rest stays black.
+- Until the shape of the picture has stayed the same for 1.2 s the own
+  screen may still be on its way: "Getting your screen ready", a Material 3
+  Expressive shape that breathes between a cookie and a soft burst and
+  turns, a ring that spreads, three dots (all slowed by calm motion).
+- A chip says which screen is shown ("Your screen, 2 of 3") for 6 s; the
+  chip, and a button of the bar, open the overview: the stage zooms out to
+  the whole row, every screen framed and numbered, the own one marked "This
+  device"; a tap glides into that one, Show all keeps the whole picture
+  (remembered for that row of that PC), Back or the back gesture closes it.
+- The zoom of the stage works inside the own screen (StageZoom measures
+  from the part shown); every position on the picture is still a position
+  on the whole picture of CONFIG.
+- Sharp from the first session: a session asks for a picture up to 4096
+  wide (within the widest the H.264 decoder of this device takes; before,
+  the longest side of this screen). The PC takes the smallest wish of all
+  its viewers, so a row of two screens arrived at half its size and was
+  blown up. A single screen wider than this one can now come larger (a 4K
+  PC sends 4K).
+- Kept per paired PC (`cells.<id>` in the preferences, a few numbers, no
+  names): the largest row seen and the rows for which the whole picture
+  was chosen. Forgotten with the pair and by Erase everything. Settings >
+  Privacy now lists the preferences file too.
+
+### Pairing with a QR code, sound when sharing, a quieter home
+
+- Show a code shows the QR code of the window too (rounded modules on a
+  light card, growing in with a spring). Receive > With a code > Scan opens
+  the camera over the whole screen: a window that breathes where the code
+  goes, a floating pill with the torch and Close; when a code is read the
+  window turns into a check on a cookie shape, the phone confirms with a
+  tap of the feel, and pairing starts with the text read (checked by the
+  host like a typed code). The camera permission is asked the first time
+  (with a clear screen and a way to ask again if it was refused); frames
+  are looked at in memory, one at a time, and never kept; the camera is
+  off as soon as the scanner closes. The code can always be typed.
+- Pairing with a code (typed or scanned): no six digits to compare any
+  more. In WFAS v3 only a PIN has digits to compare; with a code the code
+  itself is the proof, and the side of the window is not given the digits
+  at all, so the device that typed or scanned showed digits that could not
+  be found on the other screen. Now it says to answer yes on the other
+  device, and the question there says why there is nothing to compare.
+- While connecting (looking for the device, or waiting for its yes) a card
+  at the top of Receive says what is happening and has Stop: no need to
+  wait for the attempt to give up.
+- Sharing with sound: the speakers of this device go silent when a sharing
+  with sound starts and come back when it stops (or at the next start
+  after a crash), as WiFi Audio Streaming does; before, they were silenced
+  only once the sound was being sent, so when it did not start they were
+  never silenced. A new epoch of sound no longer gives the volume back.
+  Under the numbers, a line says where the sound is, in plain words: ready,
+  being sent, or why not (no permission, Android 10 needed, the capture
+  refused by Android, the sound not compressed).
+- The splash follows Wallpaper colours: with them off, the next starts
+  show the colours of the app (Android 13 and later; the system keeps the
+  theme chosen). Android 12 cannot change it and keeps the wallpaper's.
+  The background of that splash, and of the splash before Android 12, is
+  the background of the app's own theme (colorScheme.background: #FBF8FF
+  light, #0E1013 dark), no longer blue.
+- The home says only what a person needs. The lines of the host (the
+  keystore, the protocol) no longer show under the headline of Receive;
+  the addresses of this device left the Send side; problems with starting
+  a sharing are said in plain words. Everything technical is in Settings >
+  Diagnostics > Events: newest last, selectable to copy, in memory only.
+
+### The WFSS bundle builds on Windows
+
+- `wfss/crates/wfas3-sys/build.rs` (bundle): the check of `wfas-v3/`
+  against its manifest compared paths joined with `\` on Windows with
+  the `/` of the manifest, so it always failed there. The paths are now
+  written with `/` before the comparison (Windows only); nothing else of
+  the bundle changes. `wfss.sha256` has the new hash of that file.
+- `.gitattributes`: Git never changes the line endings of `wfss/` and
+  `wfss.sha256`, which a clone on Windows did (core.autocrlf), failing
+  checkWfssBundle.
+
+### Watching: the code of the pair while the other device is asked
+
+- While the person on the other device is asked, the card on the
+  home shows the code of the pair, large: the question there shows the
+  same code, so they can tell which device is asking.
+- Technical log: when this device closes a session because a picture or sound
+  datagram failed the checks of sections 24.5 and 25, a line says so (new
+  notice 11 of the native host, `MEDIA_REFUSED`, local API only: nothing
+  changes on the network). A "protocol error" without it comes from a
+  record of the control channel.
+
+### Sound in time on every device watching
+
+- The sound received is always played in sync with the other devices
+  watching the same sharing, so that two phones and a PC in one room do not
+  echo each other. It follows the synchronised playback of WFAS v3 (section
+  10.6) and the playout of WiFi Audio Streaming, inside the application:
+  nothing new travels on the network (DEVIATIONS 7). New shared module
+  `core/WfssPlayout.kt` (`SyncClock`, `Playout`, `PlayoutPlayer`,
+  `SyncedSound`): late sound is dropped, early sound waits, small drifts
+  are corrected by one sample in 2000, jumps glide over 2 ms. The sound
+  delay of the settings is now the smallest delay of the sync.
+
+### Sound sent: no crackles, less delay
+
+- The capture instant of every AUDIO packet is now the instant its first
+  sample was captured (section 25.1: the same clock as the video), worked
+  out from the samples read (`SampleClock` in `core/WfssPlayout.kt`). Before
+  it was the moment the packet left the encoder, which comes in bursts: the
+  receivers in sync dropped or delayed the sound by 20-40 ms at a time,
+  heard as crackles, and the sound drifted from the picture.
+- Sound that waited more than 80 ms in the capture (the sending thread held
+  up) is skipped down to 25 ms (`CaptureCatchUp`), instead of keeping that
+  delay for the whole sharing. The positions keep a gap there.
+- The Opus encoder of the device carries the sample position of every
+  frame as its presentation time, so packets that come out late or two at
+  once keep their place; a frame it does not take is a gap, never a shift.
+- Receiving: the speakers are kept fed by at least the smallest buffer of the
+  device (as WiFi Audio Streaming does), so devices with a large one no longer
+  run dry between two blocks.
+
+### A plainer home
+
+- The state under the shape shows its icon and says it in plain words
+  ("Ready", "Being watched"), no more pulsing dot and spaced capitals.
+- Send reads "Sharing" while this screen is shared, instead of a beating dot.
+- Section titles in normal case; the line above the name of the app is gone
+  (the switch below already says Receive or Send).
+- "Choose a device to watch" instead of "Ready when you are".
+
+### Build
+
+- `input/PadHaptics.kt`: the primitives of the vibrator are named at each
+  check, so lint no longer stops the build (WrongConstant on
+  `areAllPrimitivesSupported`).
+
 ### Licences and dependencies
+
+- Added: AndroidX CameraX 1.5.0 (camera2, lifecycle, view) and Lifecycle
+  Runtime Compose (Apache-2.0), ZXing core 3.5.3 (Apache-2.0); in the
+  licences screen and THIRD_PARTY_NOTICES. New permission: `CAMERA`, asked
+  only when the scanner opens; the camera is not required to install.
 
 - Added: the WFSS protocol library (MIT), WFAS v3 and its primitives
   (HACL*, KaRaMeL, libcrux, fiat-crypto: MIT, Apache-2.0, BSD-1-Clause),
@@ -130,4 +273,5 @@ All notable changes to WiFi Screen Streaming (Android).
 
 - See `DEVIATIONS.md`: no locked memory, no kernel timestamps, IPv4 only,
   64-bit ABIs only, and `LINUX_NO_EXPLICIT_BZERO` passed to the compiler of
-  WFAS v3 (Bionic has no `explicit_bzero`).
+  WFAS v3 (Bionic has no `explicit_bzero`); One each, a convention of the
+  two applications outside the specification.

@@ -8,4 +8,12 @@
         <item name="postSplashScreenTheme">@style/Theme.WiFiScreenStreaming</item>
     </style>
 
+    <!-- The same, in the colours of the app: chosen for the next starts when the wallpaper colours are off (Android 13 and later). -->
+    <style name="Theme.WiFiScreenStreaming.Splash.App" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/splash_background_app</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_icon_animated_app</item>
+        <item name="windowSplashScreenAnimationDuration">1000</item>
+        <item name="postSplashScreenTheme">@style/Theme.WiFiScreenStreaming</item>
+    </style>
+
 </resources>

@@ -80,6 +80,14 @@ private val COMPONENTS = listOf(
         "Apache License 2.0", "Apache-2.0.txt"
     ),
     Component(
+        "AndroidX CameraX (camera2, lifecycle, view), Lifecycle Runtime Compose", "the camera of the scanner of a pairing code (Google, AOSP)",
+        "Apache License 2.0", "Apache-2.0.txt"
+    ),
+    Component(
+        "ZXing core", "drawing and reading the QR code of a pairing (the ZXing authors)",
+        "Apache License 2.0", "Apache-2.0.txt"
+    ),
+    Component(
         "Kotlin standard library, kotlinx.coroutines", "the language runtime (JetBrains)",
         "Apache License 2.0", "Apache-2.0.txt"
     )

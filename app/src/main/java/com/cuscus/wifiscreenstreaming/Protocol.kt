@@ -349,7 +349,14 @@ object Protocol {
                 val b = e.beacon
                 beacons = (beacons.filterNot { it.nonce.contentEquals(b.nonce) } + b).takeLast(8)
             }
-            is WfssEvent.PairCode -> clientPairing = ClientPairing(clientPairing?.pin ?: true, clientPairing?.guest ?: false, "compare", e.code)
+            // WFAS v3: only a PIN has six digits to compare. With a code (typed or
+            // scanned) the code itself is the proof: the window side is not even
+            // given the digits, so nothing is shown to compare here either.
+            is WfssEvent.PairCode -> clientPairing = if (clientPairing?.pin == false) {
+                ClientPairing(false, clientPairing?.guest ?: false, "working")
+            } else {
+                ClientPairing(true, clientPairing?.guest ?: false, "compare", e.code)
+            }
             is WfssEvent.Paired -> {
                 say("paired with ${e.name.ifEmpty { "(no name)" }}" + if (e.guest) " (guest, for one session)" else "")
                 val asked = clientPairing
@@ -542,7 +549,14 @@ object Protocol {
                 File(dir, "archive").isFile
             ),
             Triple(File(dir, "archive.key").path, "the key of the archive, wrapped by ${ArchiveKey.where()}", File(dir, "archive.key").isFile),
-            Triple(File(dir, "archive.lock").path, "the lock that keeps a second copy of WFSS from opening the archive", File(dir, "archive.lock").isFile)
+            Triple(File(dir, "archive.lock").path, "the lock that keeps a second copy of WFSS from opening the archive", File(dir, "archive.lock").isFile),
+            File(context.applicationInfo.dataDir, "shared_prefs/wss.xml").let { prefs ->
+                Triple(
+                    prefs.path,
+                    "the settings of this app; for One each, per paired PC, the largest row of screens seen and where you chose the whole picture (numbers only, no names)",
+                    prefs.isFile
+                )
+            }
         )
     }
 

@@ -43,6 +43,7 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.cuscus.wifiscreenstreaming.core.MosaicView
 import com.cuscus.wifiscreenstreaming.core.WfssDescriptor
 import com.cuscus.wifiscreenstreaming.core.WfssLog
 import com.cuscus.wifiscreenstreaming.core.WfssPair
@@ -267,6 +268,7 @@ class MainActivity : ComponentActivity() {
         val p = preferences()
         state.wantsInput = p.getBoolean("input", false)
         state.dynamicColour = p.getBoolean("dynamicColour", true)
+        splashColours(state.dynamicColour)
         state.debug = p.getBoolean("debug", false)
         state.techLog = p.getBoolean(TechLog.PREFERENCE, false)
         TechLog.apply(state.techLog)
@@ -334,6 +336,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * The system splash of the next starts follows Wallpaper colours: the
+     * system keeps the theme chosen here (Android 13 and later). Android 12
+     * cannot change it, and shows the colours of the wallpaper there.
+     */
+    private fun splashColours(dynamic: Boolean) {
+        if (Build.VERSION.SDK_INT < 33) return
+        runCatching {
+            splashScreen.setSplashScreenTheme(
+                if (dynamic) R.style.Theme_WiFiScreenStreaming_Splash else R.style.Theme_WiFiScreenStreaming_Splash_App
+            )
+        }
+    }
+
     private fun setting(key: String, value: Any) {
         val edit = preferences().edit()
         when (key) {
@@ -376,6 +392,7 @@ class MainActivity : ComponentActivity() {
 
     private fun home(): HomeActions = HomeActions(
         watch = { pair -> watch(pair) },
+        stopWatching = { stopViewing() },
         pairWay = { way ->
             state.pairWay = way
             if (way == PairWay.Pin) Protocol.startBeacons() else Protocol.stopBeacons()
@@ -395,6 +412,7 @@ class MainActivity : ComponentActivity() {
         dynamicColour = { on ->
             state.dynamicColour = on
             preferences().edit().putBoolean("dynamicColour", on).apply()
+            splashColours(on)
         },
         debug = { on ->
             state.debug = on
@@ -443,8 +461,72 @@ class MainActivity : ComponentActivity() {
             viewer.mute(on)
         },
         askControl = { viewer.requestControl() },
-        releaseControl = { viewer.releaseControl() }
+        releaseControl = { viewer.releaseControl() },
+        openCells = {
+            remote.zoomReset()
+            state.cellPicker = true
+        },
+        closeCells = { state.cellPicker = false },
+        pickCell = { choice -> chooseCell(choice) }
     )
+
+    // ------------------------------------------------------------------
+    // One each: the own screen in a row of screens (core/MosaicView)
+    // ------------------------------------------------------------------
+
+    private val cellClock = android.os.Handler(android.os.Looper.getMainLooper())
+    private val cellSettle = Runnable { cellSettled() }
+
+    /** The shape of the picture: a row of screens is recognised, and the own cell found once it settles. Main thread. */
+    private fun cellsChanged(width: Int, height: Int) {
+        val k = MosaicView.cellsOf(width, height)
+        val before = state.cells
+        state.cells = k
+        if (state.ownCell < 0) {
+            // Until the shape stays the same for a moment the own cell may still be on its way.
+            state.cellSettling = k >= 2
+            cellClock.removeCallbacks(cellSettle)
+            cellClock.postDelayed(cellSettle, MosaicView.SETTLE_MS)
+        } else if (k != before) {
+            remote.zoomReset()
+        }
+        val pair = state.current?.id ?: return
+        if (k >= 2) {
+            val known = CellMemory.get(this, pair)
+            val next = known.seen(k)
+            if (next !== known) CellMemory.put(this, pair, next)
+        }
+    }
+
+    private fun cellSettled() {
+        if (gone || !viewer.isRunning) return
+        val k = state.cells
+        state.ownCell = MosaicView.ownCell(k)
+        state.cellSettling = false
+        val pair = state.current?.id
+        // The person chose the whole picture for this row of this PC before.
+        if (k >= 2 && pair != null && k in CellMemory.get(this, pair).whole) state.cellChoice = -1
+        remote.zoomReset()
+    }
+
+    /** A cell picked in the overview (null or the own: the own one; -1: the whole picture), kept for this row of this PC. */
+    private fun chooseCell(choice: Int?) {
+        state.cellPicker = false
+        state.cellChoice = if (choice == null || choice == state.ownCell) null else choice
+        remote.zoomReset()
+        val k = state.cells
+        val pair = state.current?.id ?: return
+        if (k >= 2) CellMemory.put(this, pair, CellMemory.get(this, pair).wholeFor(k, choice == -1))
+    }
+
+    private fun resetCells() {
+        cellClock.removeCallbacks(cellSettle)
+        state.cells = 1
+        state.ownCell = -1
+        state.cellChoice = null
+        state.cellSettling = false
+        state.cellPicker = false
+    }
 
     private fun refreshStored() {
         state.stored = Protocol.storedFiles(this)
@@ -476,6 +558,8 @@ class MainActivity : ComponentActivity() {
     private fun sync() {
         state.protocolError = Protocol.error
         state.protocolReady = Protocol.ready
+        // The memory of One each goes with the pair (never before the host has read the pairs).
+        if (Protocol.ready && state.pairs != Protocol.pairs) CellMemory.prune(this, Protocol.pairs.map { it.id })
         state.pairs = Protocol.pairs
         state.current = state.current?.let { c -> Protocol.pairs.firstOrNull { it.id == c.id } ?: c }
         state.forgetAsked = Protocol.forgetAsked
@@ -487,9 +571,12 @@ class MainActivity : ComponentActivity() {
         state.paused = Protocol.paused
         state.castRunning = Cast.running
         state.castAddresses = Protocol.addresses()
-        state.castNote = Cast.note
+        // Only problems the person can act on; Cast.note is technical and goes to the events.
+        if (Cast.problem.isNotEmpty() || Cast.running) state.castNote = Cast.problem
+        state.castSound = if (Cast.running) Cast.soundNote else ""
         state.castLive = Cast.stats?.let { CastStats(it.width, it.height, it.fps, it.mbps) }
-        if (state.phase != Phase.Live) state.note = Protocol.note.ifEmpty { state.note }
+        // The events of the host (keys, protocol) go to Settings > Diagnostics, never to the home.
+        state.events = synchronized(Protocol.log) { Protocol.log.toList() }
         protect()
     }
 
@@ -542,6 +629,7 @@ class MainActivity : ComponentActivity() {
             // The buffer keeps the size of the picture; the zoom of the stage scales it, not the decoder.
             surfaceView?.holder?.setFixedSize(shape.width, shape.height)
             remote.pictureChanged()
+            cellsChanged(shape.width, shape.height)
         }
 
         override fun control(state: Int, code: Int?, asking: Boolean) {
@@ -608,6 +696,7 @@ class MainActivity : ComponentActivity() {
                 state.zoom = 1f
                 state.panX = 0f
                 state.panY = 0f
+                resetCells()
                 if (reason.isNotBlank()) state.note = reason
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 protect()
@@ -630,7 +719,10 @@ class MainActivity : ComponentActivity() {
         state.panY = 0f
         state.controlPauseUntil = controlPause[pair.id] ?: 0L
         state.noPicture = null
-        if (!viewer.start(pair.id, Viewer.Wishes(sound = state.sound, control = state.wantsInput, maxWidth = longest, maxHeight = longest, soundDelay = state.soundDelay))) {
+        resetCells()
+        // Wide enough for a row of screens (One each), so that the own one stays sharp (CellMemory.wishWidth).
+        val wide = CellMemory.wishWidth(this, pair.id, longest)
+        if (!viewer.start(pair.id, Viewer.Wishes(sound = state.sound, control = state.wantsInput, maxWidth = wide, maxHeight = longest, soundDelay = state.soundDelay))) {
             status("watching needs WFSS: ${Protocol.error ?: "not ready"}")
             return
         }

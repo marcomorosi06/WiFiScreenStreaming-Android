@@ -231,6 +231,8 @@ pub mod notice {
     pub const ANOTHER_INSTANCE: u16 = 8;
     pub const SLOW_VIEWER: u16 = 9;
     pub const REMOVED_BY_PEER: u16 = 10;
+    /// R closes because a media datagram failed its checks (value: the pair).
+    pub const MEDIA_REFUSED: u16 = 11;
 }
 
 /// Kinds of `ev::INJECT`.

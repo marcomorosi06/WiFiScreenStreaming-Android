@@ -980,6 +980,12 @@ impl Host {
                     s.group = None;
                 }
                 media_r::Action::Bye4 => {
+                    // For the technical log: a BYE 4 from the media, not from a record.
+                    self.notice(
+                        notice::MEDIA_REFUSED,
+                        pair,
+                        "a picture or sound datagram failed the checks (sections 24.5, 25)",
+                    );
                     self.r_session(pair, Some(session::Event::Close(4)));
                     return;
                 }

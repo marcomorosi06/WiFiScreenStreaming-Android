@@ -91,6 +91,7 @@ import com.cuscus.wifiscreenstreaming.core.WfssPair
 @Composable
 fun ReceivePane(state: HomeState, actions: HomeActions) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        ConnectingCard(state, actions.stopWatching)
         WatchOptions(state, actions)
 
         if (state.pairs.isNotEmpty()) {
@@ -112,6 +113,76 @@ fun ReceivePane(state: HomeState, actions: HomeActions) {
         }
 
         PairWays(state, actions)
+    }
+}
+
+/**
+ * While a session is being opened (looking for the device, or waiting for
+ * its yes): who, what is happening, and Stop, so that nobody has to wait
+ * for the attempt to give up by itself.
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ConnectingCard(state: HomeState, onStop: () -> Unit) {
+    val touch = rememberAppHaptics()
+    val name = state.current?.name?.ifEmpty { null } ?: "the other device"
+    val scheme = MaterialTheme.colorScheme
+    AnimatedVisibility(
+        visible = state.busy,
+        enter = expandVertically(Motion.defaultSpatial()) + androidx.compose.animation.fadeIn(Motion.defaultEffects()),
+        exit = androidx.compose.animation.shrinkVertically(Motion.defaultSpatial()) + androidx.compose.animation.fadeOut(Motion.fastEffects())
+    ) {
+        Panel(color = scheme.tertiaryContainer) {
+            androidx.compose.foundation.layout.Row(
+                androidx.compose.ui.Modifier.padding(16.dp),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+            ) {
+                androidx.compose.material3.LoadingIndicator(
+                    modifier = androidx.compose.ui.Modifier.size(44.dp),
+                    color = scheme.onTertiaryContainer
+                )
+                androidx.compose.foundation.layout.Spacer(androidx.compose.ui.Modifier.width(14.dp))
+                Column(androidx.compose.ui.Modifier.weight(1f)) {
+                    Text(
+                        if (state.phase == Phase.Linking) "Waiting for a yes on $name" else "Connecting to $name",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                        color = scheme.onTertiaryContainer
+                    )
+                    // The question on the other device shows the code of the pair:
+                    // the same code here tells the person there which device asks.
+                    val code = state.current?.code.orEmpty()
+                    if (state.phase == Phase.Linking && code.isNotEmpty()) {
+                        Text("It must show this code:", style = MaterialTheme.typography.bodySmall, color = scheme.onTertiaryContainer.copy(alpha = 0.8f))
+                        Text(
+                            code,
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                            color = scheme.onTertiaryContainer
+                        )
+                    } else if (state.note.isNotBlank()) {
+                        Text(state.note.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.bodySmall, color = scheme.onTertiaryContainer.copy(alpha = 0.8f))
+                    }
+                }
+                androidx.compose.foundation.layout.Spacer(androidx.compose.ui.Modifier.width(10.dp))
+                androidx.compose.material3.Surface(
+                    onClick = { touch.reject(); onStop() },
+                    shape = androidx.compose.foundation.shape.CircleShape,
+                    color = scheme.tertiary,
+                    contentColor = scheme.onTertiary
+                ) {
+                    androidx.compose.foundation.layout.Row(
+                        androidx.compose.ui.Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = null, modifier = androidx.compose.ui.Modifier.size(18.dp))
+                        androidx.compose.foundation.layout.Spacer(androidx.compose.ui.Modifier.width(6.dp))
+                        Text("Stop", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -222,7 +293,8 @@ private fun SoundDelay(state: HomeState, actions: HomeActions) {
                 }
                 Text(
                     "Milliseconds of sound kept ready before the speakers of this device. Less: the sound follows the " +
-                        "picture more closely, but a busy Wi-Fi makes gaps. From the next time you watch.",
+                        "picture more closely, but a busy Wi-Fi makes gaps. Every device watching plays the sound at the same " +
+                        "moment; give them the same delay. From the next time you watch.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

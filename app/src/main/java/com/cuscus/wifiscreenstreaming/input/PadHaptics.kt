@@ -69,25 +69,34 @@ class PadHaptics(context: Context, private val view: View, private val enabled: 
         }
     }.getOrNull()?.takeIf { it.hasVibrator() }
 
-    /** True when the vibrator can play every one of these primitives (Android 11 and later). */
-    private fun supports(vararg ids: Int): Boolean {
+    /**
+     * True when [check] says the vibrator can play its primitives (Android 11
+     * and later). The constants are written at each call, not passed through
+     * an Int parameter: lint wants the named primitives there (WrongConstant).
+     */
+    private fun supports(check: (Vibrator) -> Boolean): Boolean {
         if (Build.VERSION.SDK_INT < 30) return false
         val v = vibrator ?: return false
-        return runCatching { v.areAllPrimitivesSupported(*ids) }.getOrDefault(false)
+        return runCatching { check(v) }.getOrDefault(false)
     }
 
-    private val composed: Boolean = supports(
-        VibrationEffect.Composition.PRIMITIVE_CLICK,
-        VibrationEffect.Composition.PRIMITIVE_TICK
-    )
+    private val composed: Boolean = supports {
+        Build.VERSION.SDK_INT >= 30 && it.areAllPrimitivesSupported(
+            VibrationEffect.Composition.PRIMITIVE_CLICK,
+            VibrationEffect.Composition.PRIMITIVE_TICK
+        )
+    }
 
-    private val lowTick: Boolean = composed && Build.VERSION.SDK_INT >= 31 &&
-        supports(VibrationEffect.Composition.PRIMITIVE_LOW_TICK)
+    private val lowTick: Boolean = composed && supports {
+        Build.VERSION.SDK_INT >= 31 && it.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_LOW_TICK)
+    }
 
-    private val rise: Boolean = composed && supports(
-        VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
-        VibrationEffect.Composition.PRIMITIVE_QUICK_FALL
-    )
+    private val rise: Boolean = composed && supports {
+        Build.VERSION.SDK_INT >= 30 && it.areAllPrimitivesSupported(
+            VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
+            VibrationEffect.Composition.PRIMITIVE_QUICK_FALL
+        )
+    }
 
     private var lastDetent = 0L
 

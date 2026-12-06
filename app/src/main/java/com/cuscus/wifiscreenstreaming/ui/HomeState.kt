@@ -24,6 +24,7 @@ import androidx.compose.runtime.setValue
 import com.cuscus.wifiscreenstreaming.Asked
 import com.cuscus.wifiscreenstreaming.ClientPairing
 import com.cuscus.wifiscreenstreaming.PairWindow
+import com.cuscus.wifiscreenstreaming.core.MosaicView
 import com.cuscus.wifiscreenstreaming.core.WfssBeacon
 import com.cuscus.wifiscreenstreaming.core.WfssPair
 import com.cuscus.wifiscreenstreaming.core.WfssViewer
@@ -90,7 +91,9 @@ class HomeState {
     var phase by mutableStateOf(Phase.Idle)
     /** The pair being watched (or last watched), by its name here. */
     var current by mutableStateOf<WfssPair?>(null)
-    var note by mutableStateOf("Nothing connected")
+    var note by mutableStateOf("")
+    /** The events of this run, newest last, for Settings > Diagnostics. In memory only. */
+    var events by mutableStateOf<List<String>>(emptyList())
     var booting by mutableStateOf(true)
     var settingsOpen by mutableStateOf(false)
     var dynamicColour by mutableStateOf(true)
@@ -153,7 +156,10 @@ class HomeState {
     var castRunning by mutableStateOf(false)
     var castAddresses by mutableStateOf<List<String>>(emptyList())
     var castLive by mutableStateOf<CastStats?>(null)
+    /** A problem with sharing, in words for the person; the technical events are in Settings > Diagnostics. */
     var castNote by mutableStateOf("")
+    /** Where the sound of this device is while sharing, in words (Cast.soundNote). */
+    var castSound by mutableStateOf("")
     var window by mutableStateOf<PairWindow?>(null)
     var question by mutableStateOf<Asked?>(null)
     var viewers by mutableStateOf<List<WfssViewer>>(emptyList())
@@ -182,6 +188,30 @@ class HomeState {
     var panY by mutableStateOf(0f)
     /** While controlling, the picture is late and commands are paused (section 35). */
     var videoLate by mutableStateOf(false)
+
+    // One each (core/MosaicView): the other device gives every device a
+    // screen of its own, all in one picture. In memory, per session.
+    /** The cells of the picture: 1 when it is not a row of screens. */
+    var cells by mutableStateOf(1)
+    /** The cell that is this device's, -1 until it is known. */
+    var ownCell by mutableStateOf(-1)
+    /** What the person chose instead: null the own cell, -1 the whole picture. */
+    var cellChoice by mutableStateOf<Int?>(null)
+    /** The own cell is being found: the shape of the picture has to stay the same for a moment. */
+    var cellSettling by mutableStateOf(false)
+    /** The overview of every cell is open, to pick one. */
+    var cellPicker by mutableStateOf(false)
+
+    /** The cell shown now, or -1 for the whole picture. */
+    val shownCell: Int
+        get() {
+            if (cells < 2 || cellPicker) return -1
+            val c = cellChoice ?: ownCell
+            return if (c in 0 until cells) c else -1
+        }
+
+    /** The part of the picture shown: left, top, right, bottom, as fractions. */
+    val crop: FloatArray get() = MosaicView.crop(cells, shownCell)
     /** Modifiers armed on the row of keys: they apply to the next key, then let go. */
     var modifiers by mutableStateOf<Set<Int>>(emptySet())
     /** How the touch surface behaves while controlling. */
@@ -196,7 +226,7 @@ class HomeState {
 
     val headline: String
         get() = when (phase) {
-            Phase.Idle -> if (pairs.isEmpty()) "Pair a device first" else "Ready when you are"
+            Phase.Idle -> if (pairs.isEmpty()) "Pair a device first" else "Choose a device to watch"
             Phase.Looking -> "Looking for ${current?.name?.ifEmpty { null } ?: "the other device"}"
             Phase.Linking -> "Waiting for a yes"
             Phase.Live -> current?.name?.ifEmpty { null } ?: "Streaming"
