@@ -21,3 +21,5 @@ Thumbs.db
 # The Rust build of native/wfss-host.
 native/wfss-host/target/
 *.patch
+# Copied from scripts/gradle-verification-metadata.xml only for the release build.
+/gradle/verification-metadata.xml

@@ -1,0 +1,24 @@
+# Licence texts copied into the app from the projects whose code it
+# carries, byte for byte (only line endings may differ: the SHA-256 is of the
+# text with its line endings made LF). The build checks every copy against the
+# SHA-256 here (task verifyLicenceCopies); scripts/check-licence-copies.py
+# --online also checks that the upstream file, at the pinned commit, is the one
+# pinned, and says when it has changed upstream since. The release workflow
+# runs both and refuses a tag otherwise.
+#
+# A line whose commit and SHA-256 are "-" is not pinned yet: its copy is made
+# with scripts/check-licence-copies.py --fetch NAME (it reads the file at the
+# commit given with --commit, writes the copy and prints the line to put
+# here). A release is refused while any line is not pinned.
+#
+# The licences of the program itself and of the WFSS bundle are not here:
+# verifyLicenceCopies checks that licenses/wifi-screen-streaming/LICENSE.txt is
+# LICENSE.md, and that WFSS-MIT.txt and WFSS-THIRD-PARTY.txt are the bundle's
+# LICENSE and THIRD_PARTY_NOTICES.md.
+#
+# name repository commit upstream-file sha256 copy
+kotlin https://github.com/JetBrains/kotlin.git c448af19ded1b1a4e96e9af6412cd9acb100ce1a license/LICENSE.txt cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30 app/src/main/assets/licenses/kotlin/LICENSE.txt
+kotlin-notice https://github.com/JetBrains/kotlin.git c448af19ded1b1a4e96e9af6412cd9acb100ce1a license/NOTICE.txt 0b09a83d3ef7795c7dec65e815866597c066c53898f2852a76599b8f5552941a app/src/main/assets/licenses/kotlin/NOTICE.txt
+apache-2.0 https://github.com/JetBrains/kotlin.git c448af19ded1b1a4e96e9af6412cd9acb100ce1a license/LICENSE.txt cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30 app/src/main/assets/licenses/Apache-2.0.txt
+kotlinx-coroutines https://github.com/Kotlin/kotlinx.coroutines.git 5f8900478a8e20c073145b1608fbc71fe3d7378b LICENSE.txt b1febe6399dffb10d19d35e7663ab16300c93cb0476a94115df1cc0097a8ffd8 app/src/main/assets/licenses/kotlinx-coroutines/LICENSE.txt
+zxing https://github.com/zxing/zxing.git 2d608639c944a5b17363706fe5e9055bab0d6c2f LICENSE 3f62881f0566227a24b12e5a754cc79f39aaa94883038e95c94812e1f50af42f app/src/main/assets/licenses/zxing/LICENSE.txt

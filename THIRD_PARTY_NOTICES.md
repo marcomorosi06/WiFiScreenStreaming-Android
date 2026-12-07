@@ -37,15 +37,29 @@ Licence texts:
   `app/src/main/assets/licenses/WFSS-THIRD-PARTY.txt`, a copy of
   `wfss/THIRD_PARTY_NOTICES.md`
 - EUPL 1.2 (this application): `LICENSE.md`, copied verbatim to
-  `app/src/main/assets/licenses/EUPL-1.2.txt`
+  `app/src/main/assets/licenses/wifi-screen-streaming/LICENSE.txt`, with the
+  app's notice next to it (`NOTICE.txt`)
+- Kotlin (its licence and the NOTICE the Apache License asks to keep),
+  kotlinx.coroutines, ZXing: `kotlin/`, `kotlinx-coroutines/`, `zxing/`
 
-The Apache-2.0 components carry no NOTICE file that has to be reproduced
-here beyond their copyright lines (Copyright The Android Open Source
-Project; Copyright JetBrains s.r.o. and Kotlin Programming Language
-contributors).
+The complete list, with versions, is
+`app/src/main/assets/licenses/README.txt`. Every copied text is pinned by
+commit and SHA-256 in `scripts/licence-copies.lock`; every library of the
+APK, with its exact version, is in `licence-inventory.lock`. The build
+checks both (`verifyLicenceCopies` on every build, `checkLicenceInventory`
+before a release build); `scripts/check-licence-copies.py --online` reads
+every text upstream again, for each release.
+
+Of the Apache-2.0 components, only Kotlin carries a NOTICE file; it is in
+`kotlin/NOTICE.txt`. The others carry no NOTICE beyond their copyright
+lines (Copyright The Android Open Source Project; Copyright JetBrains s.r.o.
+and Kotlin Programming Language contributors).
 
 Keeping this file true: a new dependency in `app/build.gradle.kts` or in
 `native/wfss-host/Cargo.toml` goes into this table, into `COMPONENTS` in
-`ui/Licenses.kt`, and, if its licence is a new one, its text into
-`app/src/main/assets/licenses/`. A new publication of the WFSS bundle
+`ui/Licenses.kt` and into `licenses/README.txt`; its licence text, copied
+from its repository at a commit, into `app/src/main/assets/licenses/`, with
+its line in `scripts/licence-copies.lock` and in `files.txt`; the build then
+asks for its line in `licence-inventory.lock`
+(`-PwriteLicenceInventory=true`). A new publication of the WFSS bundle
 replaces `wfss/`, `wfss.sha256` and the two `WFSS-*.txt` copies together.

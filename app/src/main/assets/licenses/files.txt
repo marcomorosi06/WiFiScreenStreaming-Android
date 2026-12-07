@@ -1,0 +1,13 @@
+# Every file of this folder, for the app (Settings > About > Open-source licences).
+# Checked by the build (verifyLicenceCopies) and by scripts/check-licence-copies.py.
+Apache-2.0.txt
+README.txt
+WFSS-MIT.txt
+WFSS-THIRD-PARTY.txt
+files.txt
+kotlin/LICENSE.txt
+kotlin/NOTICE.txt
+kotlinx-coroutines/LICENSE.txt
+wifi-screen-streaming/LICENSE.txt
+wifi-screen-streaming/NOTICE.txt
+zxing/LICENSE.txt

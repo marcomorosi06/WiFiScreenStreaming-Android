@@ -2,7 +2,52 @@
 
 All notable changes to WiFi Screen Streaming (Android).
 
-## Unreleased - 2026-12-02
+## 1.0.0 - 2026-12-07
+
+The first public release. Version numbers are plain numbers from now on
+(MAJOR.MINOR.PATCH, versionName); the tag is v<version>.
+
+### Licences and releases, built and checked
+
+- `app/src/main/assets/licenses/` gains Kotlin's licence and its NOTICE
+  (which the Apache License asks to keep), kotlinx.coroutines' and ZXing's
+  licences, the app's NOTICE (`wifi-screen-streaming/`), a `README.txt`
+  that says which text covers what, with versions, and `files.txt`. The
+  app's licence moved to `wifi-screen-streaming/LICENSE.txt`. Settings >
+  About > Open-source licences opens them all, the README first.
+- Every copied text is pinned by commit and SHA-256 in
+  `scripts/licence-copies.lock`; the build checks the copies, `files.txt`
+  and the README on every build (`verifyLicenceCopies`);
+  `scripts/check-licence-copies.py --online` reads every text upstream
+  again.
+- `licence-inventory.lock` and `checkLicenceInventory` (before every
+  release build): every library of the APK with its exact version and the
+  texts that cover it; a release APK with anything else is refused.
+- `.github/workflows/release.yml`: for every v* tag, checks the tag
+  against versionName and CHANGELOG, the WFSS bundle, every licence text
+  online, the Gradle wrapper, the verification and inventory files; builds
+  the unsigned release APK with the pinned Rust, NDK and command line tools;
+  packs the source of the tag; drafts the release with SHA256SUMS. The
+  release key never leaves your computer (BUILDING.md, "Releasing").
+  Every action is pinned by commit.
+- `licence-inventory.lock` is committed, read line by line (AutoValue
+  annotations and kotlinx.serialization are Apache-2.0).
+- Reproducible releases, as FFmpeg GUI's: the *Reproducible APK* workflow
+  builds the APK in IzzyOnDroid's environment and has IzzyOnDroid's own
+  builder (rbtlog) rebuild it from `.github/izzyondroid/`; only if the two
+  are byte-identical is there a draft release. *Verify published release*
+  repeats the check on the published, signed APK. The protocol library is
+  built the same in any folder: `--remap-path-prefix` (Rust) and
+  `-ffile-prefix-map` (C) write the folders of the sources and of cargo as
+  `/src` and `/cargo`; Rust comes from `scripts/install-rust.sh`, pinned.
+- Gradle's dependency verification lives in
+  `scripts/gradle-verification-metadata.xml` (written by
+  `scripts/write-gradle-verification.sh`) and is copied into `gradle/` only
+  for the release build, with `--dependency-verification=strict`: Android
+  Studio no longer meets it, and nothing is trusted by name.
+- SECURITY.md, BUILDING.md.
+- versionName is 1.0.0.
+
 
 ### Protocol: WFSS and WFSS-control on WFAS v3
 

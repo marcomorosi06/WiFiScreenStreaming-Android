@@ -55,8 +55,16 @@ private class Component(val name: String, val what: String, val licence: String,
 
 private val COMPONENTS = listOf(
     Component(
-        "WiFi Screen Streaming", "this application, by Marco Morosi",
-        "European Union Public Licence 1.2", "EUPL-1.2.txt"
+        "Read me first", "which text covers what, with versions (README.txt of the licences)",
+        "the index of the licence texts", "README.txt"
+    ),
+    Component(
+        "WiFi Screen Streaming", "this application, by Marco Morosi: its notice",
+        "European Union Public Licence 1.2", "wifi-screen-streaming/NOTICE.txt"
+    ),
+    Component(
+        "WiFi Screen Streaming", "this application, by Marco Morosi: the licence",
+        "European Union Public Licence 1.2", "wifi-screen-streaming/LICENSE.txt"
     ),
     Component(
         "WFSS protocol library (wfss-core, wfss-wire, wfas3-sys)", "WFSS, WFSS-control and WFAS v3, by Marco Morosi, used unmodified",
@@ -85,11 +93,19 @@ private val COMPONENTS = listOf(
     ),
     Component(
         "ZXing core", "drawing and reading the QR code of a pairing (the ZXing authors)",
-        "Apache License 2.0", "Apache-2.0.txt"
+        "Apache License 2.0", "zxing/LICENSE.txt"
     ),
     Component(
-        "Kotlin standard library, kotlinx.coroutines", "the language runtime (JetBrains)",
-        "Apache License 2.0", "Apache-2.0.txt"
+        "Kotlin standard library", "the language runtime (JetBrains)",
+        "Apache License 2.0", "kotlin/LICENSE.txt"
+    ),
+    Component(
+        "Kotlin standard library: its NOTICE", "the notices the Apache License asks to keep with it",
+        "Apache License 2.0", "kotlin/NOTICE.txt"
+    ),
+    Component(
+        "kotlinx.coroutines", "the coroutines of the app (JetBrains)",
+        "Apache License 2.0", "kotlinx-coroutines/LICENSE.txt"
     )
 )
 

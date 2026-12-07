@@ -1,0 +1,26 @@
+WiFi Screen Streaming (Android)
+Copyright (c) 2025-2026 Marco Morosi
+
+LICENCE
+
+WiFi Screen Streaming is licensed under the European Union Public Licence,
+version 1.2 (EUPL-1.2): wifi-screen-streaming/LICENSE.txt. Every
+third-party component inside the app keeps its own licence: README.txt in
+this folder lists them all, with the files of their licence texts.
+
+NO WARRANTY
+
+The app is provided "as is", without any warranty, to the extent permitted
+by law (EUPL-1.2, Articles 7 and 8).
+
+SOURCE
+
+The source code of the app is at
+https://github.com/marcomorosi06/WiFiScreenStreaming-Android. Every release
+on that page also carries <name>-<version>-source.tar.xz, the source at the
+tag of the release, and SHA256SUMS.
+
+NETWORK
+
+The app talks only on the local network, with WFSS (see README.md of the
+source). No Internet connection of any kind.

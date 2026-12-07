@@ -23,7 +23,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 1
-        versionName = "1.0"
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -240,7 +240,7 @@ abstract class CargoNdk @Inject constructor(private val exec: ExecOperations) : 
      * loop of volatile writes. The bundle stays unmodified: only this option
      * is added, by a small wrapper (DEVIATIONS.md).
      */
-    private fun bionicCc(clang: String, triple: String, windows: Boolean): String {
+    private fun bionicCc(clang: String, triple: String, windows: Boolean, prefixMap: String): String {
         val dir = File(target.get().asFile, "wfss-cc").also { it.mkdirs() }
         return if (windows) {
             val f = File(dir, "$triple-cc.cmd")
@@ -248,7 +248,10 @@ abstract class CargoNdk @Inject constructor(private val exec: ExecOperations) : 
             f.absolutePath
         } else {
             val f = File(dir, "$triple-cc")
-            f.writeText("#!/bin/sh\nexec '" + clang.replace("'", "'\\''") + "' -DLINUX_NO_EXPLICIT_BZERO \"\$@\"\n")
+            // The folder of the sources is written as /src in what the compiler leaves in
+            // the library (__FILE__, debug paths): the same APK from any folder.
+            f.writeText("#!/bin/sh\nexec '" + clang.replace("'", "'\\''") + "' -DLINUX_NO_EXPLICIT_BZERO '-ffile-prefix-map=" +
+                prefixMap.replace("'", "'\\''") + "=/src' \"\$@\"\n")
             f.setExecutable(true, true)
             f.absolutePath
         }
@@ -280,7 +283,11 @@ abstract class CargoNdk @Inject constructor(private val exec: ExecOperations) : 
             }
             val clang = File(bin, "$clangTriple${minSdk.get()}-clang$suffix").absolutePath
             val ar = File(bin, "llvm-ar$exe").absolutePath
-            val cc = bionicCc(clang, triple, os.contains("windows"))
+            // The repository: crate.get() is native/wfss-host.
+            val repo = crate.get().asFile.parentFile.parentFile.canonicalPath
+            val cargoHome = (System.getenv("CARGO_HOME")?.takeIf { it.isNotBlank() }?.let { File(it) }
+                ?: File(System.getProperty("user.home"), ".cargo")).canonicalPath
+            val cc = bionicCc(clang, triple, os.contains("windows"), repo)
             val key = triple.uppercase().replace('-', '_')
             exec.exec {
                 workingDir = crate.get().asFile
@@ -292,9 +299,13 @@ abstract class CargoNdk @Inject constructor(private val exec: ExecOperations) : 
                 environment("TARGET_CC", cc)
                 environment("TARGET_AR", ar)
                 // 16 KB pages (Android 15 and later), and a library that names itself.
+                // The folders of the sources and of cargo are written as /src and /cargo
+                // in the library: the same bytes from any folder and any user, which a
+                // reproducible build needs (.github/izzyondroid/).
                 environment(
                     "CARGO_TARGET_${key}_RUSTFLAGS",
-                    "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-soname,libwfss_host.so"
+                    "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-soname,libwfss_host.so " +
+                        "--remap-path-prefix=$repo=/src --remap-path-prefix=$cargoHome=/cargo"
                 )
                 commandLine(cargoExe.absolutePath, "build", "--release", "--locked", "--target", triple)
             }
@@ -354,3 +365,171 @@ androidComponents {
 tasks.named("check") {
     dependsOn(checkWfssBundle)
 }
+
+// ---------------------------------------------------------------------------
+// Licences. Every licence text copied from another project is pinned in
+// scripts/licence-copies.lock (commit and SHA-256 of the text, line endings
+// made LF); verifyLicenceCopies checks the copies on every build, and that
+// every file of app/src/main/assets/licenses is listed in its README.txt and
+// files.txt. scripts/check-licence-copies.py does the same and, with
+// --online, reads each text upstream again (the release workflow runs it).
+
+abstract class VerifyLicenceCopies : DefaultTask() {
+    @get:InputFile
+    abstract val lock: RegularFileProperty
+
+    @get:InputDirectory
+    abstract val folder: DirectoryProperty
+
+    @get:Internal
+    abstract val root: DirectoryProperty
+
+    @TaskAction
+    fun verify() {
+        val base = folder.get().asFile
+        val top = root.get().asFile
+        fun lfSha(b: ByteArray): String {
+            val t = String(b, Charsets.ISO_8859_1).replace("\r\n", "\n").replace("\r", "\n")
+            return MessageDigest.getInstance("SHA-256").digest(t.toByteArray(Charsets.ISO_8859_1))
+                .joinToString("") { x: Byte -> "%02x".format(x) }
+        }
+        val problems = mutableListOf<String>()
+        val locked = mutableSetOf<String>()
+        val pending = mutableListOf<String>()
+        lock.get().asFile.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.forEach { line ->
+            val f = line.split(Regex("\\s+"))
+            if (f.size != 6) {
+                problems += "licence-copies.lock: a line needs 6 fields: $line"
+                return@forEach
+            }
+            val rel = f[5].substringAfter("assets/licenses/")
+            locked += rel
+            if (f[2] == "-" || f[4] == "-") {
+                pending += f[0]
+                return@forEach
+            }
+            val copy = File(base, rel)
+            if (!copy.isFile) problems += "${f[0]}: licenses/$rel is missing"
+            else if (lfSha(copy.readBytes()) != f[4]) problems += "${f[0]}: licenses/$rel is not the upstream ${f[3]} the lock pins"
+        }
+        val own = mapOf(
+            "wifi-screen-streaming/LICENSE.txt" to "LICENSE.md",
+            "WFSS-MIT.txt" to "wfss/LICENSE",
+            "WFSS-THIRD-PARTY.txt" to "wfss/THIRD_PARTY_NOTICES.md"
+        )
+        for ((rel, original) in own) {
+            val a = File(base, rel)
+            val b = File(top, original)
+            if (!a.isFile || !b.isFile || lfSha(a.readBytes()) != lfSha(b.readBytes())) problems += "licenses/$rel is not $original"
+        }
+        val written = setOf("README.txt", "files.txt", "wifi-screen-streaming/NOTICE.txt")
+        val onDisk = base.walkTopDown().filter { it.isFile }.map { it.relativeTo(base).invariantSeparatorsPath }.toSet()
+        val listed = File(base, "files.txt").readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.toSet()
+        val readme = File(base, "README.txt").readText()
+        (onDisk - listed).forEach { problems += "licenses/$it is not in licenses/files.txt" }
+        (listed - onDisk).forEach { problems += "licenses/files.txt lists $it, which is not there" }
+        onDisk.filter { it !in setOf("README.txt", "files.txt") && it !in readme }.forEach { problems += "licenses/$it is not named in licenses/README.txt" }
+        onDisk.filter { it !in locked && it !in own && it !in written }.forEach { problems += "licenses/$it is neither pinned nor one of the app's own files" }
+        if (pending.isNotEmpty()) {
+            logger.warn("Licence texts not pinned yet (a release is refused until they are): $pending. " +
+                "Run scripts/check-licence-copies.py --fetch NAME --commit COMMIT.")
+        }
+        if (problems.isNotEmpty()) throw GradleException("Licence texts:\n  " + problems.joinToString("\n  "))
+    }
+}
+
+val verifyLicenceCopies by tasks.registering(VerifyLicenceCopies::class) {
+    group = "verification"
+    description = "Check the licence texts of the app against scripts/licence-copies.lock, README.txt and files.txt"
+    lock.set(rootProject.file("scripts/licence-copies.lock"))
+    folder.set(file("src/main/assets/licenses"))
+    root.set(rootProject.layout.projectDirectory)
+}
+
+
+// The licence inventory: every library of the release APK (releaseRuntimeClasspath,
+// with its exact version), with the licence texts in app/src/main/assets/licenses
+// that cover it, in licence-inventory.lock (root of the repository). A release
+// build with a library the inventory does not cover is refused.
+// -PwriteLicenceInventory=true adds what is missing (licences guessed from the
+// group, UNKNOWN where no rule fits): read it, fix every UNKNOWN, commit it.
+abstract class LicenceInventory : DefaultTask() {
+    @get:Internal
+    abstract val inventory: RegularFileProperty
+
+    @get:Internal
+    abstract val licences: DirectoryProperty
+
+    @get:Input
+    abstract val write: Property<Boolean>
+
+    @get:Internal
+    abstract val modules: ListProperty<String>
+
+    @TaskAction
+    fun run() {
+        val guesses = listOf(
+            Regex("^org\\.jetbrains\\.kotlinx:kotlinx-coroutines") to "kotlinx-coroutines/LICENSE.txt",
+            Regex("^(org\\.jetbrains\\.kotlinx|com\\.google\\.auto\\.value)[.:]") to "Apache-2.0.txt",
+            Regex("^org\\.jetbrains\\.kotlin:") to "kotlin/LICENSE.txt,kotlin/NOTICE.txt",
+            Regex("^(androidx|com\\.google\\.guava|org\\.jspecify|org\\.jetbrains:annotations)[.:]") to "Apache-2.0.txt",
+            Regex("^com\\.google\\.zxing:") to "zxing/LICENSE.txt",
+        )
+        val lockFile = inventory.get().asFile
+        val known = linkedMapOf<String, String>()
+        if (lockFile.isFile) {
+            lockFile.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.forEach {
+                val parts = it.split(Regex("\\s+"), limit = 2)
+                known[parts[0]] = parts.getOrElse(1) { "UNKNOWN" }
+            }
+        }
+        val current = modules.get()
+        if (write.get()) {
+            for (id in current) if (id !in known) known[id] = guesses.firstOrNull { it.first.containsMatchIn(id) }?.second ?: "UNKNOWN"
+            lockFile.writeText(
+                "# The licence inventory of the APK (app/build.gradle.kts, checkLicenceInventory):\n" +
+                    "# each library of releaseRuntimeClasspath, with the texts in\n" +
+                    "# app/src/main/assets/licenses that cover it. Made with -PwriteLicenceInventory=true,\n" +
+                    "# read and corrected by hand: no line may say UNKNOWN.\n" +
+                    known.entries.sortedBy { it.key }.joinToString("") { "${it.key} ${it.value}\n" }
+            )
+            logger.lifecycle("Wrote ${lockFile.name}: read it, fix every UNKNOWN, then commit it.")
+            return
+        }
+        if (!lockFile.isFile) {
+            throw GradleException("licence-inventory.lock is missing: make it with -PwriteLicenceInventory=true, read it and commit it")
+        }
+        val problems = mutableListOf<String>()
+        val base = licences.get().asFile
+        for (id in current) {
+            val lic = known[id]
+            when {
+                lic == null -> problems += "$id is not in licence-inventory.lock"
+                lic == "UNKNOWN" -> problems += "$id has no licence in licence-inventory.lock"
+                else -> lic.split(',').map { it.trim() }.filter { !File(base, it).isFile }
+                    .forEach { problems += "$id: licenses/$it is missing" }
+            }
+        }
+        if (problems.isNotEmpty()) throw GradleException("Licence inventory:\n  " + problems.joinToString("\n  "))
+        logger.lifecycle("Licence inventory: ${current.size} libraries, each covered.")
+    }
+}
+
+val checkLicenceInventory by tasks.registering(LicenceInventory::class) {
+    group = "verification"
+    description = "Check every library of the release APK against licence-inventory.lock (-PwriteLicenceInventory=true to add)"
+    inventory.set(rootProject.file("licence-inventory.lock"))
+    licences.set(file("src/main/assets/licenses"))
+    write.set((findProperty("writeLicenceInventory") as String?)?.toBoolean() == true)
+    outputs.upToDateWhen { false }
+    modules.set(provider {
+        configurations.getByName("releaseRuntimeClasspath").incoming.resolutionResult.allComponents
+            .filter { it.id is org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+            .mapNotNull { it.moduleVersion }
+            .map { "${it.group}:${it.name}:${it.version}" }
+            .distinct().sorted()
+    })
+}
+
+tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(verifyLicenceCopies) }
+tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(checkLicenceInventory) }

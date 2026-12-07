@@ -80,12 +80,12 @@ The `core` package and `native/wfss-host` are shared with the desktop and change
 The build takes libraries only from Google's Maven (for Google's own groups) and Maven Central, never downloads a Java runtime by itself (install JDK 21), and downloads Gradle only with the checksum in `gradle/wrapper/gradle-wrapper.properties`. To pin every library to the exact file you reviewed, generate the verification metadata once, on a machine you trust, and keep it with the sources:
 
 ```bash
-./gradlew --write-verification-metadata sha256 help
+scripts/write-gradle-verification.sh
 ```
 
-From then on Gradle refuses any library whose checksum differs from `gradle/verification-metadata.xml`. Regenerate it only when you change a version on purpose, and read the diff.
+It writes `scripts/gradle-verification-metadata.xml`; the release build (and IzzyOnDroid's reproducible rebuild) copies it into `gradle/` and refuses any library whose checksum differs. Releases are reproducible: see [BUILDING.md](BUILDING.md). Regenerate it only when you change a version on purpose, and read the diff.
 
-The licences of the libraries the app ships with are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and in the app, under *Settings > About > Licences*.
+The licences of the libraries the app ships with are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), with the complete list and every text in [`app/src/main/assets/licenses/`](app/src/main/assets/licenses/README.txt), also in the app under *Settings > About > Open-source licences*. How releases are built, checked and signed: [BUILDING.md](BUILDING.md). Security reports: [SECURITY.md](SECURITY.md).
 
 ---
 
