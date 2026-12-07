@@ -45,6 +45,14 @@ The first public release. Version numbers are plain numbers from now on
   `scripts/write-gradle-verification.sh`) and is copied into `gradle/` only
   for the release build, with `--dependency-verification=strict`: Android
   Studio no longer meets it, and nothing is trusted by name.
+- `./gradlew build` passes lint again: O_CLOEXEC (OsConstants has it from
+  API 27) is the system's constant from API 27 and its value, 02000000,
+  the same on every ABI, before; the cutout mode is set from Android 9;
+  promoted notifications are asked for from Android 16 QPR2 (API 36.1,
+  `SDK_INT_FULL`); `dispatchKeyEvent` notes lint's false positive on
+  androidx' @RestrictTo override. Warnings: the playout queue reads its
+  ends without nullable calls (core, as on the desktop), the keyboard is
+  shown without the deprecated SHOW_IMPLICIT.
 - SECURITY.md, BUILDING.md.
 - versionName is 1.0.0.
 

@@ -272,10 +272,10 @@ class CastNotice(private val context: Context) {
      */
     private fun promote(builder: Notification.Builder, chip: String?) {
         builder.setColorized(false)
-        if (Build.VERSION.SDK_INT >= 36) {
-            builder.setRequestPromotedOngoing(true)
-            if (chip != null) builder.setShortCriticalText(chip)
-        }
+        // setRequestPromotedOngoing came with Android 16 QPR2 (API 36.1), the
+        // short text of the chip with Android 16 (API 36).
+        if (Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1) builder.setRequestPromotedOngoing(true)
+        if (Build.VERSION.SDK_INT >= 36 && chip != null) builder.setShortCriticalText(chip)
     }
 
     /** A bar that empties from [from] to [to]: Android 16's progress style, a plain bar before. */

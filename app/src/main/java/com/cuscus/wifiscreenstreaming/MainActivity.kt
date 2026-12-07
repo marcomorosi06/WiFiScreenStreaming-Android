@@ -17,6 +17,7 @@
 package com.cuscus.wifiscreenstreaming
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -777,6 +778,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // Activity.dispatchKeyEvent is public API of Android; androidx.core's
+    // ComponentActivity overrides it with @RestrictTo, which lint reports on
+    // every override (a known false positive): the call below is the platform's.
+    @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (::remote.isInitialized && remote.active && !state.overlayOpen && remote.onPhysicalKey(event)) return true
         return super.dispatchKeyEvent(event)
@@ -853,8 +858,11 @@ class MainActivity : ComponentActivity() {
             controller.isAppearanceLightStatusBars = !dark
             controller.isAppearanceLightNavigationBars = !dark
         }
-        window.attributes = window.attributes.apply {
-            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        // Under the notch too (Android 9 and later; before, there is no such choice).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
     }
 

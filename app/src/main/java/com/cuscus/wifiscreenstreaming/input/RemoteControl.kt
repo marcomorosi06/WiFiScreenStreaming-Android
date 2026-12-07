@@ -428,7 +428,8 @@ class RemoteControl(
         view.isFocusableInTouchMode = true
         view.requestFocus()
         val manager = activity.getSystemService(Activity.INPUT_METHOD_SERVICE) as InputMethodManager
-        manager.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
+        // No flag: SHOW_IMPLICIT is deprecated, and the keyboard opens on a tap of the person.
+        manager.showSoftInput(view, 0)
         state.keyboardOpen = true
         state.barAtTop = true
         view.postDelayed({ (activity as? MainActivity)?.goFullScreen() }, 250)

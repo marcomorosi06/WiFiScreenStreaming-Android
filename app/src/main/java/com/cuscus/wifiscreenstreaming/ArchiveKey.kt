@@ -34,6 +34,15 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /*
+ * O_CLOEXEC: OsConstants has it from API 27 only, the flag itself exists in
+ * every Linux kernel Android runs on, with the same value on every ABI
+ * (02000000, as bionic's fcntl.h defines it). From API 27 the constant of the
+ * system is used.
+ */
+private val O_CLOEXEC: Int =
+    if (android.os.Build.VERSION.SDK_INT >= 27) OsConstants.O_CLOEXEC else 0x80000
+
+/*
  * Module: app/archive-key (Android)
  *
  * K_arch, the key of the archive of WFSS, as section 6.2 of the
@@ -202,7 +211,7 @@ object ArchiveKey {
     }
 
     private fun readFile(f: File): ByteArray {
-        val fd = Os.open(f.path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC, 0)
+        val fd = Os.open(f.path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or O_CLOEXEC, 0)
         try {
             val st = Os.fstat(fd)
             if (!OsConstants.S_ISREG(st.st_mode)) throw IllegalStateException("${f.name} is not a regular file")
@@ -226,7 +235,7 @@ object ArchiveKey {
         val tmp = File(dir, "archive.tmp.$suffix")
         val fd = Os.open(
             tmp.path,
-            OsConstants.O_WRONLY or OsConstants.O_CREAT or OsConstants.O_EXCL or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC,
+            OsConstants.O_WRONLY or OsConstants.O_CREAT or OsConstants.O_EXCL or OsConstants.O_NOFOLLOW or O_CLOEXEC,
             0x180 // 0600
         )
         try {
@@ -240,7 +249,7 @@ object ArchiveKey {
         Os.close(fd)
         Os.rename(tmp.path, File(dir, name).path)
         runCatching {
-            val d = Os.open(dir.path, OsConstants.O_RDONLY or OsConstants.O_CLOEXEC, 0)
+            val d = Os.open(dir.path, OsConstants.O_RDONLY or O_CLOEXEC, 0)
             try {
                 Os.fsync(d)
             } finally {
@@ -261,7 +270,7 @@ object ArchiveKey {
     /** Zeros over the contents before a file goes: what is erased is not left on the flash as it was. */
     fun overwrite(f: File) {
         val size = f.length().coerceAtMost(1L shl 20).toInt()
-        val fd = Os.open(f.path, OsConstants.O_WRONLY or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC, 0)
+        val fd = Os.open(f.path, OsConstants.O_WRONLY or OsConstants.O_NOFOLLOW or O_CLOEXEC, 0)
         try {
             writeAll(fd, ByteArray(size))
             Os.fsync(fd)

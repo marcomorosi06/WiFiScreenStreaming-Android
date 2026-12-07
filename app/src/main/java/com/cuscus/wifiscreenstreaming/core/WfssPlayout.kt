@@ -149,7 +149,7 @@ class Playout(val channels: Int, val rate: Int, private val onLate: (Long) -> Un
         synchronized(lock) {
             queue.addLast(Chunk(targetUs, copy, frames))
             // Bounded in time and in number, whatever instants arrive.
-            while (queue.size > 1 && (queue.size > MAX_CHUNKS || queue.peekLast().targetUs - queue.peekFirst().targetUs > maxQueuedUs)) {
+            while (queue.size > 1 && (queue.size > MAX_CHUNKS || queue.last.targetUs - queue.first.targetUs > maxQueuedUs)) {
                 queue.removeFirst().pcm.fill(0)
             }
         }
