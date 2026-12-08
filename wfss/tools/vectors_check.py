@@ -227,6 +227,19 @@ def main():
     c.eq("image settings", image[40:40 + 136], v("archive.settings"))
     c.eq("image pairs", image[176], 1)
     c.eq("image pair record", image[177 + 420:], v("archive.pair_record"))
+    # Section 6.5: a record of 792 bytes; a pair made by pairing asks for
+    # the screen and for control, with the limit of 30 minutes; the second
+    # record differs only in bytes 788 to 791 (always, without confirmation,
+    # 4 hours, also while in use). Section 6.7: the switch is bit 5 of byte 1.
+    rec = v("archive.pair_record")
+    free = v("archive.pair_record_without_confirmation")
+    c.eq("pair record length", len(rec), 792)
+    c.eq("pair record permissions", rec[788:792], bytes([1, 1, 0, 0]))
+    c.eq("record without confirmation", free, rec[:788] + bytes([2, 2, 2, 1]))
+    st = v("archive.settings")
+    st2 = v("archive.settings_without_confirmation")
+    c.eq("settings without the switch", st[1] & 0x20, 0)
+    c.eq("settings with the switch", st2, st[:1] + bytes([st[1] | 0x20]) + st[2:])
 
     if len(sys.argv) > 2:
         with open(path, "rb") as f:

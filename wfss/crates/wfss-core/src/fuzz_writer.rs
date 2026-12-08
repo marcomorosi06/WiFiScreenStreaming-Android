@@ -33,11 +33,15 @@
 //   W-6 after a failed write, `Action::Failed` and `Action::Wake` at the end
 //       of the wait, and no write starts before it (1 s, doubled at every
 //       failure in a row, at most 60 s; section 6.6);
-//   W-7 the permission in force is never above the one to write; it rises
-//       only at the end of a successful write that carried the new value;
-//       after a successful write with no change of the permissions of the
-//       pair since it started, it is the one written; a raise is answered
-//       once, by the first write after it, ok only if it is then in force;
+//   W-7 each of the four permissions of a pair (screen, control, limit,
+//       bit 0 of byte 791) in force is never above the one to write; it
+//       rises only at the end of a successful write that carried the new
+//       value; after a successful write with no change of the permissions
+//       of the pair since it started, it is the one written; a raise is
+//       answered once, by the first write after it, ok only if it is then
+//       in force; the permissions in force are told canonical (section
+//       6.5); the switch of control without confirmation (section 6.7, bit
+//       5) follows the same rules, answered by `Action::SettingsDone`;
 //   W-8 a modification not yet in a write is in a write at the first poll
 //       that may start one, and a poll starts no write without one.
 //
@@ -57,8 +61,8 @@ use wfas3_sys::consts::{
 };
 use wfss_wire::chain::{CHAIN_LEN, ChainRecord, HISTORY};
 use wfss_wire::store::{
-    Control, DEVICE_RECORD_LEN, IFNAME_LEN, INTERFACES, Image, MAX_PAIRS, PairRecord, Screen,
-    Settings, WFAS_PAIR_LEN, image_len, write_image,
+    Control, DEVICE_RECORD_LEN, IFNAME_LEN, INTERFACES, Image, Limit, MAX_PAIRS, PairRecord,
+    Permissions, Screen, Settings, WFAS_PAIR_LEN, image_len, write_image,
 };
 
 use crate::archive::{TMP_NAME_LEN, TMP_PREFIX, clean_name, open};
@@ -101,6 +105,8 @@ pub struct WriterReached {
     pub raised: u32,
     /// Raises answered not ok.
     pub raise_failed: u32,
+    /// Raises of the switch of control without confirmation in force.
+    pub switch_raised: u32,
 }
 
 /// One chain of the shadow: its image and the number of the give that set
@@ -117,10 +123,10 @@ struct ShadowPair {
     name: [u8; 32],
     opens: ShadowChain,
     answers: ShadowChain,
-    /// The permissions to write (screen, control).
-    image: (u8, u8),
+    /// The permissions to write (screen, control, limit, bit 0 of 791).
+    image: Levels,
     /// The permissions in force.
-    force: (u8, u8),
+    force: Levels,
     /// The number of the last `set_permission`.
     perm_set: u64,
 }
@@ -156,8 +162,7 @@ struct Asked {
 struct Raised {
     pair: u32,
     peer: [u8; 32],
-    screen: u8,
-    control: u8,
+    levels: Levels,
     by: Option<u64>,
 }
 
@@ -190,7 +195,11 @@ struct LibPair {
 
 /// The permissions a write carries for one slot: the peer, the values and
 /// the number of the last set.
-type Carried = ([u8; 32], (u8, u8), u64);
+type Carried = ([u8; 32], Levels, u64);
+
+/// The four permissions of a pair as levels, each growing with what it
+/// allows: screen, control, limit, bit 0 of byte 791.
+type Levels = [u8; 4];
 
 /// The write in progress, as the shadow saw it start.
 struct Flight {
@@ -200,6 +209,8 @@ struct Flight {
     /// Per slot: the peer, the permissions carried and the number of the
     /// last set.
     perms: BTreeMap<u32, Carried>,
+    /// The switch carried and the number of its last set.
+    switch: (u8, u64),
 }
 
 /// The call whose outputs are checked.
@@ -235,6 +246,13 @@ struct Run<'a> {
     init_by: Option<u64>,
     device: [u8; DEVICE_RECORD_LEN],
     settings: Settings,
+    /// The switch of control without confirmation in force, and the number
+    /// of the last `set_settings`.
+    switch_force: u8,
+    switch_set: u64,
+    /// The raises of the switch to answer: ticket, then the write that
+    /// carries it.
+    switch_raises: BTreeMap<u64, Option<u64>>,
     pairs: BTreeMap<u32, ShadowPair>,
     disk: Option<Vec<u8>>,
     given: u64,
@@ -258,7 +276,66 @@ fn screen_of(v: u8) -> Screen {
 }
 
 fn control_of(v: u8) -> Control {
-    if v == 0 { Control::Never } else { Control::Ask }
+    match v {
+        0 => Control::Never,
+        1 => Control::Ask,
+        _ => Control::Unattended,
+    }
+}
+
+fn limit_of(v: u8) -> Limit {
+    match v {
+        0 => Limit::Minutes30,
+        1 => Limit::Hour1,
+        2 => Limit::Hours4,
+        3 => Limit::Hours8,
+        _ => Limit::Unlimited,
+    }
+}
+
+fn levels_of(r: &PairRecord) -> Levels {
+    [
+        screen_level(r.screen),
+        control_level(r.control),
+        r.limit.level(),
+        u8::from(r.while_used),
+    ]
+}
+
+/// The levels told as section 6.5 holds them: what the control does not
+/// use at its lowest. Written apart from the writer.
+fn told(l: Levels) -> Permissions {
+    let control = control_of(l[1]);
+    let keep = control != Control::Never;
+    Permissions {
+        screen: screen_of(l[0]),
+        control,
+        limit: if keep {
+            limit_of(l[2])
+        } else {
+            Limit::Minutes30
+        },
+        while_used: control == Control::Unattended && l[3] != 0,
+    }
+}
+
+/// The levels of what `told` tells: canonical.
+fn canon(l: Levels) -> Levels {
+    let p = told(l);
+    [
+        screen_level(p.screen),
+        control_level(p.control),
+        p.limit.level(),
+        u8::from(p.while_used),
+    ]
+}
+
+/// A canonical state from two bytes of the input.
+fn canonical_levels(a: u8, b: u8) -> Levels {
+    let control = (a >> 2) % 3;
+    let limit = if control == 0 { 0 } else { b % 5 };
+    let used = u8::from(control == 2 && b & 0x80 != 0);
+    [a % 3, control, limit, used]
 }
 
 fn screen_level(s: Screen) -> u8 {
@@ -273,6 +350,7 @@ fn control_level(c: Control) -> u8 {
     match c {
         Control::Never => 0,
         Control::Ask => 1,
+        Control::Unattended => 2,
     }
 }
 
@@ -317,6 +395,9 @@ impl<'a> Run<'a> {
             init_by: None,
             device: [0; DEVICE_RECORD_LEN],
             settings: Settings::default(),
+            switch_force: 0,
+            switch_set: 0,
+            switch_raises: BTreeMap::new(),
             pairs: BTreeMap::new(),
             disk: None,
             given: 0,
@@ -433,6 +514,7 @@ impl<'a> Run<'a> {
         s.super_blocked = flags & 4 != 0;
         s.software_encoder_only = flags & 8 != 0;
         s.sharing = flags & 16 != 0;
+        s.unattended = flags & 32 != 0;
         let n = self.ch.below(INTERFACES + 1);
         let mut count = 0u8;
         for i in s.interfaces.iter_mut().take(n) {
@@ -459,14 +541,17 @@ impl<'a> Run<'a> {
             }
             let mut wfas = [0u8; WFAS_PAIR_LEN];
             self.fill(&mut wfas);
-            let perms = self.ch.byte();
+            let l = canonical_levels(self.ch.byte(), self.ch.byte());
+            let p = told(l);
             let rec = PairRecord {
                 peer_pub: peer,
                 name: self.name(),
                 opens: self.chain(),
                 answers: self.chain(),
-                screen: screen_of(perms % 3),
-                control: control_of(perms & 4),
+                screen: p.screen,
+                control: p.control,
+                limit: p.limit,
+                while_used: p.while_used,
             };
             made.push((wfas, rec));
         }
@@ -492,7 +577,7 @@ impl<'a> Run<'a> {
                     suspect: false,
                 },
             );
-            let perms = (screen_level(rec.screen), control_level(rec.control));
+            let perms = levels_of(rec);
             self.pairs.insert(
                 slot,
                 ShadowPair {
@@ -513,6 +598,7 @@ impl<'a> Run<'a> {
                 },
             );
         }
+        self.switch_force = u8::from(settings.unattended);
         self.settings = settings;
         Some(image)
     }
@@ -549,11 +635,7 @@ impl<'a> Run<'a> {
                 chain_of(&p.wfss, Side::Answers) == s.answers.bytes,
                 "W-3: the last image of the chain that answers"
             );
-            assert_eq!(
-                (screen_level(p.wfss.screen), control_level(p.wfss.control)),
-                s.image,
-                "W-3: the permissions to write"
-            );
+            assert_eq!(levels_of(&p.wfss), s.image, "W-3: the permissions to write");
         }
     }
 
@@ -566,7 +648,16 @@ impl<'a> Run<'a> {
             "W-5: the library waits"
         );
         assert_eq!(self.w.ready(), self.ready, "W-5: ready");
-        assert!(*self.w.settings() == self.settings, "the settings in force");
+        assert!(*self.w.settings() == self.settings, "the settings to write");
+        assert_eq!(
+            self.w.unattended_in_force(),
+            self.switch_force != 0,
+            "W-7: the switch in force"
+        );
+        assert!(
+            self.switch_force <= u8::from(self.settings.unattended),
+            "W-7: the switch in force above the value to write"
+        );
         let slots: Vec<u32> = self.w.pairs().collect();
         let shadow: Vec<u32> = self.pairs.keys().copied().collect();
         assert_eq!(slots, shadow, "the pairs of the archive");
@@ -574,13 +665,23 @@ impl<'a> Run<'a> {
             assert_eq!(self.w.peer(slot), Some(s.peer), "the peer key");
             assert_eq!(self.w.name(slot), Some(s.name), "the local name");
             let force = self.w.permission(slot);
+            assert_eq!(force, Some(told(s.force)), "W-7: the permissions in force");
             assert_eq!(
-                force,
-                Some((screen_of(s.force.0), control_of(s.force.1))),
-                "W-7: the permissions in force"
+                canon(s.force),
+                s.force,
+                "W-7: the levels in force canonical"
+            );
+            assert_eq!(
+                canon(s.image),
+                s.image,
+                "W-7: the levels to write canonical"
             );
             assert!(
-                s.force.0 <= s.image.0 && s.force.1 <= s.image.1,
+                force.is_some_and(|p| p.canonical()),
+                "W-7: the permissions in force told canonical"
+            );
+            assert!(
+                s.force.iter().zip(s.image.iter()).all(|(f, i)| f <= i),
                 "W-7: in force above the value to write"
             );
             for side in [Side::Opens, Side::Answers] {
@@ -659,6 +760,11 @@ impl<'a> Run<'a> {
                             r.by = Some(write);
                         }
                     }
+                    for by in self.switch_raises.values_mut() {
+                        if by.is_none() {
+                            *by = Some(write);
+                        }
+                    }
                     if let Some(h) = self.held.as_mut()
                         && h.by.is_none()
                     {
@@ -675,6 +781,7 @@ impl<'a> Run<'a> {
                         started: self.now,
                         image: image.expose().to_vec(),
                         perms,
+                        switch: (u8::from(self.settings.unattended), self.switch_set),
                     });
                 }
                 Action::ChainDone {
@@ -736,7 +843,7 @@ impl<'a> Run<'a> {
                     );
                     assert!(r.pair == pair && r.by == write, "W-7: the raise");
                     let in_force = self.pairs.get(&pair).is_some_and(|s| {
-                        s.peer == r.peer && s.force.0 >= r.screen && s.force.1 >= r.control
+                        s.peer == r.peer && s.force.iter().zip(r.levels.iter()).all(|(f, v)| f >= v)
                     });
                     assert_eq!(ok, wok && in_force, "W-7: the answer of a raise");
                     if ok {
@@ -753,6 +860,29 @@ impl<'a> Run<'a> {
                         "W-5: a refusal of no new pair"
                     );
                     refused_seen = Some(pair);
+                }
+                Action::SettingsDone { ticket, ok } => {
+                    let by = self.switch_raises.remove(&ticket);
+                    assert!(
+                        by.is_some(),
+                        "W-7: an answer to no raise of the switch, or twice"
+                    );
+                    let (write, wok) = match call {
+                        Call::Done { write, ok, .. } => (Some(write), ok),
+                        _ => (None, false),
+                    };
+                    assert!(
+                        write.is_some() && by == Some(write),
+                        "W-7: a raise of the switch answered outside the end of its write"
+                    );
+                    assert_eq!(
+                        ok,
+                        wok && self.switch_force != 0,
+                        "W-7: the answer of a raise of the switch"
+                    );
+                    if ok {
+                        self.reached.switch_raised += 1;
+                    }
                 }
                 Action::Library { events, pair } => {
                     let h = self.held.take();
@@ -837,6 +967,26 @@ impl<'a> Run<'a> {
         );
     }
 
+    /// A successful write: each field carried rises in force if it is
+    /// still asked (W-7), field by field, then the levels are canonical;
+    /// the same for the switch.
+    fn raises_ended(&mut self, f: &Flight) {
+        for (slot, (peer, carried, _)) in &f.perms {
+            if let Some(s) = self.pairs.get_mut(slot).filter(|s| s.peer == *peer) {
+                for ((force, &image), &c) in s.force.iter_mut().zip(s.image.iter()).zip(carried) {
+                    if c > *force && image >= c {
+                        *force = c;
+                    }
+                }
+                s.force = canon(s.force);
+            }
+        }
+        let (c, _) = f.switch;
+        if c > self.switch_force && u8::from(self.settings.unattended) >= c {
+            self.switch_force = c;
+        }
+    }
+
     /// The end of the write in progress.
     fn done(&mut self, ok: bool) {
         let Some(f) = self.flight.take() else {
@@ -845,16 +995,7 @@ impl<'a> Run<'a> {
         let carried_lib = self.held.as_ref().is_some_and(|h| h.by == Some(f.write));
         // The shadow first: what the end of the write changes.
         if ok {
-            for (slot, (peer, carried, _)) in &f.perms {
-                if let Some(s) = self.pairs.get_mut(slot).filter(|s| s.peer == *peer) {
-                    if carried.0 > s.force.0 && s.image.0 >= carried.0 {
-                        s.force.0 = carried.0;
-                    }
-                    if carried.1 > s.force.1 && s.image.1 >= carried.1 {
-                        s.force.1 = carried.1;
-                    }
-                }
-            }
+            self.raises_ended(&f);
             self.disk = Some(f.image.clone());
             self.failures = 0;
         } else {
@@ -884,6 +1025,12 @@ impl<'a> Run<'a> {
                 {
                     s.image = s.force;
                 }
+                if let Some(s) = self.pairs.get_mut(slot).filter(|s| s.peer == *peer) {
+                    s.force = canon(s.force);
+                }
+            }
+            if self.switch_set == f.switch.1 {
+                self.settings.unattended = self.switch_force != 0;
             }
             self.failures += 1;
             self.retry_at = Some(self.now + wait(self.failures));
@@ -984,9 +1131,9 @@ impl<'a> Run<'a> {
 
     /// The WFSS record of a new pair, as `crate::archive::new_pair` makes it.
     fn new_record(&mut self, peer: [u8; 32], declared: Option<[u8; 32]>) -> PairRecord {
-        let (name, screen, control) = match declared {
-            Some(raw) => (clean_name(&raw), Screen::Ask, Control::Ask),
-            None => ([0u8; 32], Screen::Never, Control::Never),
+        let (name, p) = match declared {
+            Some(raw) => (clean_name(&raw), Permissions::PAIRED),
+            None => ([0u8; 32], Permissions::NONE),
         };
         let opens = self.fresh_chain();
         let answers = self.fresh_chain();
@@ -995,8 +1142,10 @@ impl<'a> Run<'a> {
             name,
             opens,
             answers,
-            screen,
-            control,
+            screen: p.screen,
+            control: p.control,
+            limit: p.limit,
+            while_used: p.while_used,
         }
     }
 
@@ -1094,7 +1243,7 @@ impl<'a> Run<'a> {
     /// A new pair in the shadow.
     fn shadow_add(&mut self, pair: u32, wfas: &[u8; WFAS_PAIR_LEN], r: &PairRecord) {
         let g = self.give();
-        let perms = (screen_level(r.screen), control_level(r.control));
+        let perms = levels_of(r);
         self.pairs.insert(
             pair,
             ShadowPair {
@@ -1265,6 +1414,22 @@ impl<'a> Run<'a> {
         let s = self.settings_new();
         let r = self.w.set_settings(&s);
         assert!(r.is_ok(), "set_settings");
+        let want = u8::from(s.unattended);
+        let raised = want > self.switch_force;
+        if !raised {
+            self.switch_force = want;
+        }
+        self.switch_set = self.give();
+        let ticket = r.ok().flatten();
+        assert_eq!(
+            ticket.is_some(),
+            raised,
+            "W-7: a ticket for a raise of the switch only"
+        );
+        if let Some(t) = ticket {
+            let fresh = self.switch_raises.insert(t, None).is_none();
+            assert!(fresh, "W-7: a ticket given twice");
+        }
         self.settings = s;
         self.pending = true;
         self.take(Call::Modify);
@@ -1295,14 +1460,30 @@ impl<'a> Run<'a> {
     fn set_permission(&mut self) {
         let pair = self.any_slot();
         let v = self.ch.byte();
-        let (sv, cv) = (v % 3, (v >> 2) & 1);
-        let r = self.w.set_permission(pair, screen_of(sv), control_of(cv));
+        let l = canonical_levels(v, self.ch.byte());
+        if v == 0xFF {
+            // A state no record may hold: refused, nothing changes.
+            let bad = Permissions {
+                while_used: true,
+                ..Permissions::PAIRED
+            };
+            assert!(
+                self.w.set_permission(pair, &bad).is_err(),
+                "a state not canonical"
+            );
+            self.take(Call::Modify);
+            return;
+        }
+        let r = self.w.set_permission(pair, &told(l));
         let g = self.give();
         if let Some(s) = self.pairs.get_mut(&pair) {
             assert!(r.is_ok(), "set_permission");
-            let raised = sv > s.force.0 || cv > s.force.1;
-            s.image = (sv, cv);
-            s.force = (s.force.0.min(sv), s.force.1.min(cv));
+            let raised = l.iter().zip(s.force.iter()).any(|(v, f)| v > f);
+            s.image = l;
+            for (f, v) in s.force.iter_mut().zip(l.iter()) {
+                *f = (*f).min(*v);
+            }
+            s.force = canon(s.force);
             s.perm_set = g;
             self.pending = true;
             let peer = s.peer;
@@ -1316,8 +1497,7 @@ impl<'a> Run<'a> {
                         Raised {
                             pair,
                             peer,
-                            screen: sv,
-                            control: cv,
+                            levels: l,
                             by: None,
                         },
                     )
@@ -1344,11 +1524,7 @@ impl<'a> Run<'a> {
         assert!(self.w.dirty_chain(0, Side::Opens, &rec).is_err());
         assert!(self.w.set_settings(&s).is_err());
         assert!(self.w.set_name(0, &name).is_err());
-        assert!(
-            self.w
-                .set_permission(0, Screen::Always, Control::Ask)
-                .is_err()
-        );
+        assert!(self.w.set_permission(0, &Permissions::PAIRED).is_err());
         self.take(Call::Modify);
     }
 
@@ -1476,9 +1652,19 @@ mod tests {
     use wfas3_sys::tp;
     use wfss_wire::chain::{CHAIN_LEN, ChainRecord};
     use wfss_wire::store::{
-        Control, DEVICE_RECORD_LEN, Image, PairRecord, Screen, Settings, WFAS_PAIR_LEN, image_len,
-        write_image,
+        Control, DEVICE_RECORD_LEN, Image, Limit, PairRecord, Permissions, Screen, Settings,
+        WFAS_PAIR_LEN, image_len, write_image,
     };
+
+    /// Screen and control, with the limit at 30 minutes.
+    fn perm(screen: Screen, control: Control) -> Permissions {
+        Permissions {
+            screen,
+            control,
+            limit: Limit::Minutes30,
+            while_used: false,
+        }
+    }
 
     use super::{WriterReached, chain_of, run};
     use crate::archive::{TMP_NAME_LEN, open};
@@ -1542,6 +1728,8 @@ mod tests {
                     answers: chain(i + 101),
                     screen: Screen::Ask,
                     control: Control::Ask,
+                    limit: Limit::Minutes30,
+                    while_used: false,
                 },
             ));
         }
@@ -1644,6 +1832,8 @@ mod tests {
             answers: chain(201),
             screen: Screen::Ask,
             control: Control::Ask,
+            limit: Limit::Minutes30,
+            while_used: false,
         });
         let st = Stores {
             erased: None,
@@ -1742,18 +1932,18 @@ mod tests {
         blocked.hello_counter = 77;
         b.w.dirty_chain(0, Side::Answers, &blocked).unwrap();
         assert_eq!(
-            b.w.set_permission(0, Screen::Never, Control::Never)
+            b.w.set_permission(0, &perm(Screen::Never, Control::Never))
                 .unwrap(),
             None
         );
-        assert_eq!(b.w.permission(0), Some((Screen::Never, Control::Never)));
+        assert_eq!(b.w.permission(0), Some(perm(Screen::Never, Control::Never)));
         let w1 = b.write();
         let _ = b.done(w1.write, false);
         assert_eq!(
             bytes(&b.w.record(0, Side::Answers).unwrap()),
             bytes(&blocked)
         );
-        assert_eq!(b.w.permission(0), Some((Screen::Never, Control::Never)));
+        assert_eq!(b.w.permission(0), Some(perm(Screen::Never, Control::Never)));
         b.now += 1_000;
         let w2 = b.write();
         assert_eq!(
@@ -1893,7 +2083,7 @@ mod tests {
         assert_eq!(Image::parse(&w2.image).unwrap().pair_count(), 3);
         let a = b.done(w2.write, true);
         assert!(matches!(a.as_slice(), [Action::Library { pair: 6, .. }]));
-        assert_eq!(b.w.permission(6), Some((Screen::Ask, Control::Ask)));
+        assert_eq!(b.w.permission(6), Some(perm(Screen::Ask, Control::Ask)));
     }
 
     /// A raise is in force only after its write; if that write fails it
@@ -1903,18 +2093,19 @@ mod tests {
     fn a_raise_set_again_during_a_failed_write_waits_for_its_own() {
         let mut b = bed(1);
         let t1 =
-            b.w.set_permission(0, Screen::Always, Control::Ask)
+            b.w.set_permission(0, &perm(Screen::Always, Control::Ask))
                 .unwrap()
                 .unwrap();
-        assert_eq!(b.w.permission(0), Some((Screen::Ask, Control::Ask)));
+        assert_eq!(b.w.permission(0), Some(perm(Screen::Ask, Control::Ask)));
         let w1 = b.write();
         // The person lowers it and raises it again during the write.
         assert_eq!(
-            b.w.set_permission(0, Screen::Ask, Control::Ask).unwrap(),
+            b.w.set_permission(0, &perm(Screen::Ask, Control::Ask))
+                .unwrap(),
             None
         );
         let t2 =
-            b.w.set_permission(0, Screen::Always, Control::Ask)
+            b.w.set_permission(0, &perm(Screen::Always, Control::Ask))
                 .unwrap()
                 .unwrap();
         let a = b.done(w1.write, false);
@@ -1922,7 +2113,7 @@ mod tests {
             x,
             Action::PermissionDone { ticket, ok: false, .. } if *ticket == t1
         )));
-        assert_eq!(b.w.permission(0), Some((Screen::Ask, Control::Ask)));
+        assert_eq!(b.w.permission(0), Some(perm(Screen::Ask, Control::Ask)));
         b.now += 1_000;
         let w2 = b.write();
         assert_eq!(
@@ -1939,15 +2130,15 @@ mod tests {
             x,
             Action::PermissionDone { ticket, ok: true, .. } if *ticket == t2
         )));
-        assert_eq!(b.w.permission(0), Some((Screen::Always, Control::Ask)));
+        assert_eq!(b.w.permission(0), Some(perm(Screen::Always, Control::Ask)));
         // A raise whose write fails with no change since goes back.
         assert!(
-            b.w.set_permission(0, Screen::Ask, Control::Never)
+            b.w.set_permission(0, &perm(Screen::Ask, Control::Never))
                 .unwrap()
                 .is_none()
         );
         let t3 =
-            b.w.set_permission(0, Screen::Always, Control::Ask)
+            b.w.set_permission(0, &perm(Screen::Always, Control::Ask))
                 .unwrap()
                 .unwrap();
         let w3 = b.write();

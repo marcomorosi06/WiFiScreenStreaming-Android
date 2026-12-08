@@ -9,7 +9,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
 
-use wfss_core::control_t::{self, ControlTx, Grantable, Inject, Now, OtherKind, Question};
+use wfss_core::consts::CONTROL_IN_USE_MS;
+use wfss_core::control_t::{
+    self, ControlTx, Grantable, Inject, Now, OtherKind, Policy, Question,
+};
 use wfss_core::geometry::{Layout, Monitor};
 use wfss_core::ingress::{self, AnsweredChain, Ingress, Limits};
 use wfss_core::keys::{Mac1Key, PairInfo, PairKeys, SessionKeys};
@@ -19,7 +22,7 @@ use wfss_core::session::{self, Owned, Params, Role, Session};
 use wfss_core::writer::Side;
 use wfss_wire::ctl::{AudioParams, Config, Prefs, State};
 use wfss_wire::hs::{InitPayload, Outcome, RespPayload, HELLO_LEN, INIT_LEN};
-use wfss_wire::store::{Control, Screen};
+use wfss_wire::store::{Control, Limit, Permissions, Screen};
 
 use crate::api::{Rd, Wr, ev, inject, notice, portal, question};
 use crate::host::{Host, OsRng};
@@ -141,6 +144,8 @@ pub struct TSide {
     last_position: u64,
     group_addr: Option<IpAddr>,
     viewers_sent: Vec<u8>,
+    /// The last `ev::SWITCH` sent.
+    pub(crate) switch_sent: Vec<u8>,
 }
 
 impl Default for TSide {
@@ -179,6 +184,7 @@ impl Default for TSide {
             last_position: 0,
             group_addr: None,
             viewers_sent: Vec::new(),
+            switch_sent: Vec::new(),
         }
     }
 }
@@ -501,20 +507,27 @@ impl Host {
         }
     }
 
+    /// The permissions in force of a pair: screen and control as levels.
     pub(crate) fn perm(&self, pair: u32) -> (u8, u8) {
-        self.writer.permission(pair).map_or((0, 0), |(s, c)| {
-            (
-                match s {
-                    Screen::Never => 0,
-                    Screen::Ask => 1,
-                    Screen::Always => 2,
-                },
-                match c {
-                    Control::Never => 0,
-                    Control::Ask => 1,
-                },
-            )
-        })
+        let p = self.permissions(pair);
+        (
+            match p.screen {
+                Screen::Never => 0,
+                Screen::Ask => 1,
+                Screen::Always => 2,
+            },
+            match p.control {
+                Control::Never => 0,
+                Control::Ask => 1,
+                Control::Unattended => 2,
+            },
+        )
+    }
+
+    /// The permissions in force of a pair; none for a pair not in the
+    /// archive (a guest).
+    pub(crate) fn permissions(&self, pair: u32) -> Permissions {
+        self.writer.permission(pair).unwrap_or(Permissions::NONE)
     }
 
     fn chain_of(&self, pair: u32) -> Option<usize> {
@@ -656,6 +669,7 @@ impl Host {
                 }
                 ingress::Action::Alarm { chain } => {
                     if let Some(pair) = self.t.views.get(chain).map(|v| v.pair) {
+                        self.t_unattended_alarm(pair);
                         self.emit(Wr::new(ev::ALARM).u32(pair).u8(2));
                         self.defer_or_run(Box::new(move |h| {
                             let _ = h.lib(|d, o| d.ext_suspect(pair, o));
@@ -836,7 +850,7 @@ impl Host {
         let peer_index = init.media_index;
         let pair = view.pair;
         let guest = view.guest;
-        let control_perm = self.perm(pair).1;
+        let control_perm = Policy::of(&self.permissions(pair));
         let can = Grantable {
             control: resp.session.is_some_and(|x| x.flows.control),
             guest,
@@ -1259,7 +1273,8 @@ impl Host {
     pub(crate) fn t_viewers_changed(&mut self) {
         let holder = self.t.control.holder();
         let mut w = Wr::new(ev::VIEWERS).u8(u8::try_from(self.t.viewers.len()).unwrap_or(255));
-        let list: Vec<(u64, u32, bool, bool, bool, bool, IpAddr)> = self
+        type Row = (u64, u32, bool, bool, bool, bool, bool, IpAddr);
+        let list: Vec<Row> = self
             .t
             .viewers
             .values()
@@ -1270,12 +1285,13 @@ impl Host {
                     v.guest,
                     v.view_open,
                     holder == Some(v.id),
+                    holder == Some(v.id) && self.t.control.unattended(v.id),
                     v.audio(),
                     v.peer,
                 )
             })
             .collect();
-        for (id, pair, guest, open, ctl, audio, peer) in list {
+        for (id, pair, guest, open, ctl, unattended, audio, peer) in list {
             let name = self.pair_name(pair);
             w = w
                 .u64(id)
@@ -1283,6 +1299,7 @@ impl Host {
                 .bool(guest)
                 .bool(open)
                 .bool(ctl)
+                .bool(unattended)
                 .bool(audio)
                 .str16(&name)
                 .str16(peer.to_string().as_bytes());
@@ -1738,8 +1755,12 @@ impl Host {
                 }
                 control_t::Action::PermissionLowered(pair) => {
                     let pair = u32::try_from(pair).unwrap_or(u32::MAX);
-                    if let Some((s, _)) = self.writer.permission(pair) {
-                        let _ = self.writer.set_permission(pair, s, Control::Never);
+                    if let Some(p) = self.writer.permission(pair) {
+                        let never = Permissions {
+                            screen: p.screen,
+                            ..Permissions::NONE
+                        };
+                        let _ = self.writer.set_permission(pair, &never);
                         self.writer_poll();
                     }
                     self.emit(Wr::new(ev::PORTAL).u64(u64::from(pair)).u8(portal::LOWERED).u8(0));
@@ -1982,38 +2003,157 @@ impl Host {
         Some(())
     }
 
-    pub(crate) fn t_set_permission(&mut self, pair: u32, screen: u8, control: u8) {
-        if self.guests.contains_key(&pair) {
+    /// The permissions of a pair from the application: screen, control
+    /// (0, 1, 2), the limit of byte 790 and bit 0 of byte 791. A state that
+    /// is not canonical (section 6.5) is made so by lowering. Section 32.3:
+    /// during control only what lowers passes, field by field.
+    pub(crate) fn t_set_permission(
+        &mut self,
+        pair: u32,
+        screen: u8,
+        control: u8,
+        limit: u8,
+        while_used: bool,
+    ) {
+        if self.guests.contains_key(&pair) || self.writer.permission(pair).is_none() {
             return;
         }
-        let (old_s, old_c) = self.perm(pair);
-        // Section 32.3: during control only lowering passes.
-        let raising = screen > old_s || control > old_c;
+        let old = self.permissions(pair);
+        let control = match control {
+            0 => Control::Never,
+            1 => Control::Ask,
+            _ => Control::Unattended,
+        };
+        let mut p = Permissions {
+            screen: match screen {
+                0 => Screen::Never,
+                1 => Screen::Ask,
+                _ => Screen::Always,
+            },
+            control,
+            limit: Limit::from_level(limit).unwrap_or(Limit::Minutes30),
+            while_used,
+        };
+        if control == Control::Never {
+            p.limit = Limit::Minutes30;
+        }
+        if control != Control::Unattended {
+            p.while_used = false;
+        }
+        let new_policy = Policy::of(&p);
+        let old_policy = Policy::of(&old);
+        let raising = level_of_screen(p.screen) > level_of_screen(old.screen)
+            || new_policy.raises(&old_policy);
         if raising && self.t.control.holder().is_some() {
             self.notice(notice::PERMISSION_LOWERED, pair, "settings are locked during control");
             return;
         }
-        let s = match screen {
-            0 => Screen::Never,
-            1 => Screen::Ask,
-            _ => Screen::Always,
-        };
-        let c = if control == 0 { Control::Never } else { Control::Ask };
-        let _ = self.writer.set_permission(pair, s, c);
+        let _ = self.writer.set_permission(pair, &p);
         self.writer_poll();
-        if control < old_c {
-            let _ = self.t.control.set_permission(u64::from(pair), control, now2());
-            self.t_control_actions();
-        }
-        if screen == 0 && old_s > 0 {
+        // What restricts holds at once in the machine too; a raise when
+        // its write succeeded (`t_permission_in_force`).
+        let in_force = Policy::of(&self.permissions(pair));
+        let _ = self
+            .t
+            .control
+            .set_permission(u64::from(pair), in_force, now2());
+        self.t_control_actions();
+        if p.screen == Screen::Never && old.screen != Screen::Never {
             self.t_pair_gone(pair, 3);
         }
         self.pairs_changed();
+        self.t_viewers_changed();
     }
 
     pub(crate) fn t_permission_in_force(&mut self, pair: u32) {
-        let (_, c) = self.perm(pair);
-        let _ = self.t.control.set_permission(u64::from(pair), c, now2());
+        let p = Policy::of(&self.permissions(pair));
+        let _ = self.t.control.set_permission(u64::from(pair), p, now2());
         self.t_control_actions();
+    }
+
+    /// The switch of control without confirmation from the person (section
+    /// 28.1). Turned off it holds at once; turned on, only when its write
+    /// succeeded (section 6.6, `WAct::SettingsDone`), and never during a
+    /// grant (section 32.3).
+    pub(crate) fn t_set_unattended(&mut self, on: bool) {
+        if on && !self.writer.unattended_in_force() && self.t.control.holder().is_some() {
+            self.notice(notice::PERMISSION_LOWERED, 0, "settings are locked during control");
+            self.switch_changed();
+            return;
+        }
+        let mut s = self.writer.settings().clone();
+        s.unattended = on;
+        let _ = self.writer.set_settings(&s);
+        self.writer_poll();
+        if !on {
+            self.t_switch_in_force();
+        }
+        self.switch_changed();
+    }
+
+    /// The switch of control without confirmation in force, to the machine.
+    pub(crate) fn t_switch_in_force(&mut self) {
+        let on = self.writer.unattended_in_force();
+        let _ = self.t.control.set_unattended(on, now2());
+        self.t_control_actions();
+        self.t_viewers_changed();
+    }
+
+    /// The switch to the application: in force, and as it will be written.
+    pub(crate) fn switch_changed(&mut self) {
+        let w = Wr::new(ev::SWITCH)
+            .bool(self.writer.unattended_in_force())
+            .bool(self.writer.settings().unattended);
+        if w.0 != self.t.switch_sent {
+            self.t.switch_sent.clone_from(&w.0);
+            self.emit(w);
+        }
+    }
+
+    /// The last physical input of this device, from the application
+    /// (section 28.1): in use while younger than `CONTROL_IN_USE_MS`, and
+    /// always when it cannot be told.
+    pub(crate) fn t_in_use(&mut self, idle_ms: u32) {
+        let in_use = idle_ms == u32::MAX || u64::from(idle_ms) < CONTROL_IN_USE_MS;
+        self.t.control.set_in_use(in_use);
+    }
+
+    /// An alarm of the keys of a pair, or the pair marked suspect: its
+    /// control without confirmation goes back to "ask" (section 28.1), a
+    /// restriction that holds at once.
+    pub(crate) fn t_unattended_alarm(&mut self, pair: u32) {
+        let Some(p) = self.writer.permission_image(pair) else {
+            return;
+        };
+        if p.control != Control::Unattended {
+            return;
+        }
+        let ask = Permissions {
+            control: Control::Ask,
+            while_used: false,
+            ..p
+        };
+        let _ = self.writer.set_permission(pair, &ask);
+        self.writer_poll();
+        let in_force = Policy::of(&self.permissions(pair));
+        let _ = self
+            .t
+            .control
+            .set_permission(u64::from(pair), in_force, now2());
+        self.t_control_actions();
+        self.notice(
+            notice::UNATTENDED_LOWERED,
+            pair,
+            "the keys of this device may have been copied: its control without confirmation is off",
+        );
+        self.pairs_changed();
+    }
+}
+
+fn level_of_screen(s: Screen) -> u8 {
+    match s {
+        Screen::Never => 0,
+        Screen::Ask => 1,
+        Screen::Always => 2,
     }
 }

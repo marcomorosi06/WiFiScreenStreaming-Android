@@ -81,8 +81,12 @@ data class WfssPair(
     val suspect: Boolean,
     /** 0 never, 1 ask every time, 2 always. */
     val screen: Int,
-    /** 0 never, 1 ask every time. */
+    /** 0 never, 1 ask every time, 2 without confirmation (section 28.1). */
     val control: Int,
+    /** The longest a grant lasts (section 32.1): 0 30 minutes, 1 one hour, 2 four hours, 3 eight hours, 4 no limit. */
+    val limit: Int,
+    /** Without confirmation also while this device is in use (section 28.1). */
+    val whileUsed: Boolean,
     /** The pair code, the same on both devices ("3F9A-07C2"). */
     val code: String,
     val name: String,
@@ -109,6 +113,8 @@ data class WfssViewer(
     val guest: Boolean,
     val admitted: Boolean,
     val controlling: Boolean,
+    /** Its grant of control had no confirmation (section 28.1). */
+    val unattended: Boolean,
     val audio: Boolean,
     val name: String,
     val address: String
@@ -163,6 +169,8 @@ sealed class WfssEvent {
     data class Portal(val viewer: Long, val op: Int, val state: Int) : WfssEvent()
     data class Alarm(val pair: Int, val asWatcher: Boolean) : WfssEvent()
     data class Notice(val code: Int, val value: Int, val text: String) : WfssEvent()
+    /** The switch of control without confirmation (section 6.7, bit 5): in force, and as it will be written. */
+    data class Switch(val inForce: Boolean, val toWrite: Boolean) : WfssEvent()
     data class Bitrate(val bps: Long) : WfssEvent()
     data class State(
         val pair: Int,
@@ -212,6 +220,7 @@ object Wfss {
     const val N_PROPOSE_LOWER = 5
     const val N_WRONG_CODE = 6
     const val N_UNUSABLE = 7
+    const val N_UNATTENDED_LOWERED = 12
 
     // Portal operations.
     const val PORTAL_OPEN = 1
@@ -478,7 +487,23 @@ class WfssHost(private val listener: (WfssEvent) -> Unit) {
 
     fun keepPair(pair: Int) = send(Cmd(0x27).u32(pair))
 
-    fun permission(pair: Int, screen: Int, control: Int) = send(Cmd(0x12).u32(pair).u8(screen).u8(control))
+    /**
+     * The permissions of a pair (section 6.5): screen 0 to 2, control 0 to 2,
+     * the limit of byte 790 (0 to 4) and bit 0 of byte 791. The host makes a
+     * state that is not canonical so by lowering.
+     */
+    fun permission(pair: Int, screen: Int, control: Int, limit: Int, whileUsed: Boolean) =
+        send(Cmd(0x12).u32(pair).u8(screen.coerceIn(0, 2)).u8(control.coerceIn(0, 2)).u8(limit.coerceIn(0, 4)).bool(whileUsed))
+
+    /** The switch of control without confirmation (section 28.1), only from a gesture of the person. */
+    fun unattended(on: Boolean) = send(Cmd(0x29).bool(on))
+
+    /**
+     * Milliseconds since the last physical input of this device, without
+     * the input WFSS injected (section 28.1); null when it cannot be told,
+     * and then the device counts as in use.
+     */
+    fun inUse(idleMs: Long?) = send(Cmd(0x28).u32(idleMs?.coerceIn(0L, 0xFFFFFFFEL)?.toInt() ?: -1))
 
     fun answer(id: Long, yes: Boolean) = send(Cmd(0x13).u64(id).bool(yes))
 
@@ -565,9 +590,11 @@ class WfssHost(private val listener: (WfssEvent) -> Unit) {
                         val suspect = r.bool()
                         val screen = r.u8()
                         val control = r.u8()
+                        val limit = r.u8()
+                        val whileUsed = r.bool()
                         val code = String(r.bytes(9), Charsets.US_ASCII)
                         val name = r.str()
-                        WfssPair(id, guest, suspect, screen, control, code, name, r.bool(), r.bool())
+                        WfssPair(id, guest, suspect, screen, control, limit, whileUsed, code, name, r.bool(), r.bool())
                     })
                 }
                 0x03 -> WfssEvent.Window(r.u8(), r.str(), r.str())
@@ -600,7 +627,7 @@ class WfssHost(private val listener: (WfssEvent) -> Unit) {
                 0x12 -> {
                     val n = r.u8()
                     WfssEvent.Viewers(List(n) {
-                        WfssViewer(r.u64(), r.u32(), r.bool(), r.bool(), r.bool(), r.bool(), r.str(), r.str())
+                        WfssViewer(r.u64(), r.u32(), r.bool(), r.bool(), r.bool(), r.bool(), r.bool(), r.str(), r.str())
                     })
                 }
                 0x13 -> WfssEvent.Encoder(r.bool(), r.u8(), r.u8(), r.u16(), r.u16(), r.u16(), r.u32().toLong() and 0xFFFFFFFFL, r.u8())
@@ -630,6 +657,7 @@ class WfssHost(private val listener: (WfssEvent) -> Unit) {
                 0x1D -> WfssEvent.Pause(r.u32(), r.u64())
                 0x1E -> WfssEvent.Fatal(r.str())
                 0x1F -> WfssEvent.ForgetAsked(r.u32())
+                0x20 -> WfssEvent.Switch(r.bool(), r.bool())
                 else -> null
             }
         }

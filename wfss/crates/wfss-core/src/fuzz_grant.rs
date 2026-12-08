@@ -5,7 +5,9 @@
 // the frames of both sessions. The input chooses the application of R
 // (requests, releases, inputs, texts, RELEASE_ALL, VIDEO_WANTED, pauses),
 // the person on T (yes with the code R shows, a wrong code, no, the window
-// of the portal, lock, "Stop and revoke", permissions, other questions), the
+// of the portal, lock, "Stop and revoke", permissions with their limits,
+// the switch of control without confirmation, the device in use or not,
+// other questions), the
 // desktop (geometry, its video, conditions), the delays of the two
 // connections (in order, as TCP; never so long that the echo of part 3
 // closes) and the clock of R (1% slower or faster than T, or the same).
@@ -16,7 +18,8 @@
 //   G-2 every input T injects but a release (a key or button
 //       up) comes while that viewer holds the grant in state 1;
 //   G-3 every grant follows the window of the portal accepted for
-//       that viewer, after a yes with the code;
+//       that viewer, after a yes with the code or, without a question,
+//       after its request reached its turn without confirmation (G-8);
 //   G-4 T never shows two questions together, and none during a
 //       grant;
 //   G-5 the code that R shows is the one T asks for: a yes with it is
@@ -24,7 +27,15 @@
 //   G-6 T never ignores a request of an honest R;
 //   G-7 R accepts every CONTROL_STATE of T (G-1), and
 //       the state that R shows is the last one T sent once the records
-//       have arrived.
+//       have arrived;
+//   G-8 a request goes to the window without a question only when, at
+//       its turn, the switch of the device is on, its pair is at 2 and
+//       either allows it while in use or the device is not in use
+//       (section 28.1);
+//   G-9 a request or grant without confirmation exists only while the
+//       switch is on and its pair is at 2: a lowering ends it at once;
+//   G-10 no grant outlives the limit of its pair in force (section
+//       32.1), within one turn of the timers.
 //
 // SPDX-License-Identifier: MIT (the WFSS project license, file LICENSE).
 
@@ -34,8 +45,9 @@
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
+use crate::consts::CONTROL_LIMIT_MS;
 use crate::control_r::Input;
-use crate::control_t::{self, ControlTx, Grantable, Inject, Now, OtherKind, Question};
+use crate::control_t::{self, ControlTx, Grantable, Inject, Now, OtherKind, Policy, Question};
 use crate::fuzz::{Choices, Det};
 use crate::geometry::{Layout, Monitor};
 use crate::keys::SessionKeys;
@@ -73,6 +85,10 @@ pub struct GrantReached {
     pub windows: u32,
     /// Grants.
     pub grants: u32,
+    /// Requests that went to the window without a question.
+    pub unattended: u32,
+    /// Grants ended with 7 by a lowering below 2 or the switch.
+    pub lowered: u32,
     /// Inputs injected (releases included).
     pub injected: u32,
     /// Texts injected.
@@ -138,6 +154,32 @@ struct View {
     t_last: Option<(u8, u16)>,
     /// The window of the portal accepted by the driver, until the grant.
     accepted: bool,
+    /// A yes with the right code was taken, until the grant.
+    yessed: bool,
+    /// The request went to the window without a question, until the grant.
+    auto: bool,
+    /// The pair of the viewer.
+    pair: u64,
+    /// The boot instant of the start of its grant.
+    granted_at: Option<u64>,
+}
+
+impl View {
+    fn new(id: u64, r: Side, t: Side, pair: u64) -> Self {
+        Self {
+            id,
+            r,
+            t,
+            r2t: Wire::default(),
+            t2r: Wire::default(),
+            t_last: None,
+            accepted: false,
+            yessed: false,
+            auto: false,
+            pair,
+            granted_at: None,
+        }
+    }
 }
 
 struct Run<'a> {
@@ -150,6 +192,13 @@ struct Run<'a> {
     reached: GrantReached,
     other: u64,
     geometry: u32,
+    /// The model of what T was told: the switch, the device in use, the
+    /// policy of each pair.
+    switch: bool,
+    in_use: bool,
+    policies: Vec<(u64, Policy)>,
+    /// The instant of the last `CONTROL_STATE` T queued.
+    last_state: u64,
 }
 
 fn layout(n: u32) -> Option<Layout> {
@@ -240,16 +289,8 @@ impl<'a> Run<'a> {
                 guest: false,
                 view_open: true,
             };
-            ctl.add(id, pair, keys.code(), can, 1).ok()?;
-            views.push(View {
-                id,
-                r,
-                t,
-                r2t: Wire::default(),
-                t2r: Wire::default(),
-                t_last: None,
-                accepted: false,
-            });
+            ctl.add(id, pair, keys.code(), can, Policy::ASK).ok()?;
+            views.push(View::new(id, r, t, pair));
         }
         Some(Self {
             ch,
@@ -261,7 +302,68 @@ impl<'a> Run<'a> {
             reached: GrantReached::default(),
             other: 1000,
             geometry: 0,
+            switch: false,
+            in_use: true,
+            // A pair without a viewer is unknown to T, so never.
+            last_state: 0,
+            policies: alloc::vec![
+                (10, Policy::ASK),
+                (
+                    20,
+                    if same_pair {
+                        Policy::NEVER
+                    } else {
+                        Policy::ASK
+                    }
+                )
+            ],
         })
+    }
+
+    /// A yes of the person: the viewer whose question it answers is marked
+    /// for G-3 and G-8 when it is taken.
+    fn yes(&mut self, code: u16, n: Now) -> Result<bool, crate::Error> {
+        let asked = match self.shown {
+            Some(Question::Control(v)) => Some(v),
+            _ => None,
+        };
+        let r = self.ctl.yes(code, n);
+        if r == Ok(true)
+            && let Some(v) = asked
+            && let Some(w) = self.views.iter_mut().find(|w| w.id == v)
+        {
+            w.yessed = true;
+        }
+        r
+    }
+
+    fn policy(&self, pair: u64) -> Policy {
+        self.policies
+            .iter()
+            .find(|p| p.0 == pair)
+            .map_or(Policy::NEVER, |p| p.1)
+    }
+
+    /// G-9 and G-10, after every call of the control side of T.
+    fn check_model(&self) {
+        let n = self.tnow();
+        for v in &self.views {
+            let pol = self.policy(v.pair);
+            if self.ctl.unattended(v.id) {
+                assert!(
+                    self.switch && pol.level == 2,
+                    "G-9: without confirmation while the switch is off or the pair below 2"
+                );
+            }
+            if self.ctl.holder() == Some(v.id)
+                && let (Some(at), Some(limit)) = (v.granted_at, pol.limit_ms)
+            {
+                assert!(
+                    n.boot.saturating_sub(at) < limit + 20,
+                    "G-10: a grant outlived the limit of its pair"
+                );
+            }
+        }
     }
 
     fn tnow(&self) -> Now {
@@ -347,6 +449,78 @@ impl<'a> Run<'a> {
         }
     }
 
+    /// The actions of a grant: G-3, G-8, the instants of G-10, and the
+    /// model after "Stop and revoke".
+    fn on_grant_action(&mut self, a: &control_t::Action) {
+        match *a {
+            control_t::Action::Granted(v) => {
+                let k = self.views.iter().position(|x| x.id == v);
+                let ok = k
+                    .and_then(|k| self.views.get(k))
+                    .is_some_and(|x| x.accepted && (x.yessed || x.auto));
+                assert!(
+                    ok,
+                    "G-3: a grant without the window accepted after a yes or without confirmation"
+                );
+                let boot = self.tnow().boot;
+                if let Some(x) = k.and_then(|k| self.views.get_mut(k)) {
+                    x.accepted = false;
+                    x.yessed = false;
+                    x.auto = false;
+                    x.granted_at = Some(boot);
+                }
+                self.reached.grants = self.reached.grants.saturating_add(1);
+            }
+            control_t::Action::OpenPortal(v) => {
+                let Some(k) = self.views.iter().position(|x| x.id == v) else {
+                    return;
+                };
+                let yessed = self.views.get(k).is_some_and(|x| x.yessed);
+                if !yessed {
+                    // G-8: the window without a question.
+                    let pair = self.views.get(k).map_or(0, |x| x.pair);
+                    let pol = self.policy(pair);
+                    assert!(
+                        self.switch && pol.level == 2 && (pol.while_used || !self.in_use),
+                        "G-8: the window without a question or a yes"
+                    );
+                    assert!(
+                        self.ctl.unattended(v),
+                        "G-8: not marked without confirmation"
+                    );
+                    if let Some(x) = self.views.get_mut(k) {
+                        x.auto = true;
+                    }
+                    self.reached.unattended = self.reached.unattended.saturating_add(1);
+                }
+            }
+            control_t::Action::Ended { viewer, state } => {
+                if state == 7 {
+                    self.reached.lowered = self.reached.lowered.saturating_add(1);
+                }
+                if let Some(x) = self.views.iter_mut().find(|x| x.id == viewer) {
+                    x.granted_at = None;
+                }
+            }
+            control_t::Action::ClosePortal(v) => {
+                // A window closed before its grant takes nothing with it.
+                if let Some(x) = self.views.iter_mut().find(|x| x.id == v)
+                    && self.ctl.holder() != Some(v)
+                {
+                    x.auto = false;
+                    x.yessed = false;
+                }
+            }
+            control_t::Action::PermissionLowered(pair) => {
+                // "Stop and revoke": the pair goes to never.
+                if let Some(p) = self.policies.iter_mut().find(|p| p.0 == pair) {
+                    p.1 = Policy::NEVER;
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// The actions of the control side of T.
     fn route_ctl(&mut self) {
         for a in self.ctl.take() {
@@ -356,6 +530,7 @@ impl<'a> Run<'a> {
                         continue;
                     };
                     if let Owned::ControlState { state, epoch } = frame {
+                        self.last_state = self.now;
                         if state == 6 {
                             self.reached.suspensions = self.reached.suspensions.saturating_add(1);
                         } else if state == 1
@@ -401,17 +576,11 @@ impl<'a> Run<'a> {
                         self.shown = None;
                     }
                 }
-                control_t::Action::Granted(v) => {
-                    let k = self.views.iter().position(|x| x.id == v);
-                    let ok = k
-                        .and_then(|k| self.views.get(k))
-                        .is_some_and(|x| x.accepted);
-                    assert!(ok, "G-3: a grant without the window accepted");
-                    if let Some(x) = k.and_then(|k| self.views.get_mut(k)) {
-                        x.accepted = false;
-                    }
-                    self.reached.grants = self.reached.grants.saturating_add(1);
-                }
+                a @ (control_t::Action::Granted(_)
+                | control_t::Action::OpenPortal(_)
+                | control_t::Action::Ended { .. }
+                | control_t::Action::ClosePortal(_)
+                | control_t::Action::PermissionLowered(_)) => self.on_grant_action(&a),
                 control_t::Action::Inject { viewer, input } => {
                     let up = matches!(
                         input,
@@ -430,18 +599,14 @@ impl<'a> Run<'a> {
                     }
                     self.reached.injected = self.reached.injected.saturating_add(1);
                 }
-                control_t::Action::OpenPortal(_)
-                | control_t::Action::ClosePortal(_)
-                | control_t::Action::Ended { .. }
-                | control_t::Action::VideoWanted { .. }
-                | control_t::Action::PermissionLowered(_)
-                | control_t::Action::ProposeLowering(_) => {}
+                control_t::Action::VideoWanted { .. } | control_t::Action::ProposeLowering(_) => {}
             }
         }
         // A grant shows nothing: a question that was shown is gone.
         if self.ctl.holder().is_some() {
             self.shown = None;
         }
+        self.check_model();
         for v in &self.views {
             assert_eq!(
                 self.ctl.ignored(v.id).unwrap_or(0),
@@ -596,10 +761,71 @@ impl<'a> Run<'a> {
         };
     }
 
+    /// The person on T and the policies: a permission of a pair with its
+    /// limit (short ones too, so that G-10 is reached), the switch of the
+    /// device, the device in use.
+    fn t_policy(&mut self, pick: usize, x: u8, n: Now) {
+        match pick {
+            14 | 18 => {
+                // A policy: the level, the limit (short ones too, so that
+                // G-10 is reached) and the use while in use.
+                let pair = if x.is_multiple_of(2) { 10 } else { 20 };
+                let y = self.ch.byte();
+                let level = y % 3;
+                let limit_ms = match (y >> 2) % 6 {
+                    0 => Some(CONTROL_LIMIT_MS[0]),
+                    1 => Some(3000),
+                    2 => Some(400),
+                    3 => Some(CONTROL_LIMIT_MS[3]),
+                    _ => None,
+                };
+                let pol = match level {
+                    0 => Policy::NEVER,
+                    1 => Policy {
+                        level,
+                        limit_ms,
+                        while_used: false,
+                    },
+                    _ => Policy {
+                        level,
+                        limit_ms,
+                        while_used: y & 0x80 != 0,
+                    },
+                };
+                if self.ctl.set_permission(pair, pol, n).is_ok() {
+                    if let Some(p) = self.policies.iter_mut().find(|p| p.0 == pair) {
+                        p.1 = pol;
+                    }
+                } else {
+                    assert!(
+                        self.ctl.holder().is_some() && pol.raises(&self.policy(pair)),
+                        "a policy refused outside a grant, or a lowering refused"
+                    );
+                }
+            }
+            19 => {
+                let on = !x.is_multiple_of(4);
+                if self.ctl.set_unattended(on, n).is_ok() {
+                    self.switch = on;
+                } else {
+                    assert!(
+                        on && !self.switch && self.ctl.holder().is_some(),
+                        "the switch refused outside a grant, or turned off refused"
+                    );
+                }
+            }
+            20 => {
+                self.in_use = x.is_multiple_of(2);
+                self.ctl.set_in_use(self.in_use);
+            }
+            _ => {}
+        }
+    }
+
     /// The person and the desktop of T: mostly the answers, rarely what
     /// ends a grant.
     fn t_person(&mut self) {
-        let pick = self.ch.below(18);
+        let pick = self.ch.below(21);
         let x = self.ch.byte();
         let n = self.tnow();
         match pick {
@@ -619,7 +845,7 @@ impl<'a> Run<'a> {
                         .and_then(|w| w.r.s.control_ref())
                         .and_then(crate::control_r::ControlRx::code);
                     if let Some(code) = code {
-                        let r = self.ctl.yes(code, n);
+                        let r = self.yes(code, n);
                         assert_ne!(r, Ok(false), "G-5: the code of R was wrong");
                         if r == Ok(true) {
                             self.reached.yeses = self.reached.yeses.saturating_add(1);
@@ -628,7 +854,7 @@ impl<'a> Run<'a> {
                 }
             }
             6 => {
-                let _ = self.ctl.yes(u16::from(x) * 4, n);
+                let _ = self.yes(u16::from(x) * 4, n);
             }
             7 => {
                 let _ = self.ctl.no_answer(n);
@@ -661,12 +887,7 @@ impl<'a> Run<'a> {
                     self.ctl.switch(n);
                 }
             }
-            14 => {
-                let pair = if x.is_multiple_of(2) { 10 } else { 20 };
-                let _ = self
-                    .ctl
-                    .set_permission(pair, u8::from(!x.is_multiple_of(8)), n);
-            }
+            14 | 18..=20 => self.t_policy(pick, x, n),
             15 => {
                 if x.is_multiple_of(6) {
                     self.geometry = self.geometry.wrapping_add(1);
@@ -743,7 +964,16 @@ impl<'a> Run<'a> {
             v.r2t.delay = 0;
             v.t2r.delay = 0;
         }
-        self.advance(self.now + 2 * DELAY_MAX + 300);
+        // Until no state of T is younger than the time to arrive: a limit of
+        // a pair (G-10) can end a grant while the wires settle.
+        let quiet = 2 * DELAY_MAX + 300;
+        self.advance(self.now + quiet);
+        for _ in 0..20 {
+            if self.now.saturating_sub(self.last_state) >= quiet {
+                break;
+            }
+            self.advance(self.now + quiet);
+        }
         for v in &self.views {
             if v.r.end.is_some() || v.t.end.is_some() {
                 continue;
@@ -836,7 +1066,7 @@ mod tests {
         r.advance(r.now + 1000);
         let code = r.views[k].r.s.control_ref().unwrap().code().unwrap();
         let n = r.tnow();
-        assert_eq!(r.ctl.yes(code, n), Ok(true));
+        assert_eq!(r.yes(code, n), Ok(true));
         r.route_ctl();
         r.views[k].accepted = true;
         r.ctl.portal_accepted(id, n).unwrap();
@@ -1016,6 +1246,8 @@ mod tests {
             all.suspensions += r.suspensions;
             all.resumes += r.resumes;
             all.ends |= r.ends;
+            all.unattended += r.unattended;
+            all.lowered += r.lowered;
         }
         assert!(all.requests > 40, "{all:?}");
         assert!(all.questions > 10, "{all:?}");
@@ -1023,8 +1255,11 @@ mod tests {
         assert!(all.injected > 20, "{all:?}");
         assert!(all.suspensions > 0, "{all:?}");
         assert!(all.resumes > 0, "{all:?}");
-        // 0, 2, 3, 5, 7, 8, 9 seen.
-        for s in [0u8, 2, 3, 5, 7, 8, 9] {
+        // Without confirmation, and ended by a lowering (G-8, G-9).
+        assert!(all.unattended > 0, "{all:?}");
+        assert!(all.lowered > 0, "{all:?}");
+        // 0, 2, 3, 4 (the limits of G-10), 5, 7, 8, 9 seen.
+        for s in [0u8, 2, 3, 4, 5, 7, 8, 9] {
             assert!(all.ends & (1 << s) != 0, "state {s}: {all:?}");
         }
     }

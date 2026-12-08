@@ -24,7 +24,10 @@
 // as an advancing write and not replaced since goes back to that chain in
 // the last image on the disk (and its machine gives its state again with
 // the answer, section 6.6); a raised permission goes back to the one in
-// force. What restricts stays, and so do the stores of WFAS v3: the
+// force, field by field (screen, control, limit of duration, bit 0 of byte
+// 791), and so does the switch of control without confirmation of the
+// settings (section 6.7, bit 5), the only setting that raises what a peer
+// may do. What restricts stays, and so do the stores of WFAS v3: the
 // writer calls wfas3_store_done(0), takes the same stores
 // again, and the next write carries them. After wfas3_store_done(1) the
 // datagram the library kept may leave, and the events of that output may be
@@ -62,8 +65,8 @@ use wfas3_sys::{Device, Out};
 use wfss_wire::WireError;
 use wfss_wire::chain::ChainRecord;
 use wfss_wire::store::{
-    Control, DEVICE_RECORD_LEN, Image, MAX_PAIRS, PairRecord, Screen, Settings, WFAS_PAIR_LEN,
-    image_len, name_valid, write_image,
+    Control, DEVICE_RECORD_LEN, Image, Limit, MAX_PAIRS, PairRecord, Permissions, Screen, Settings,
+    WFAS_PAIR_LEN, image_len, name_valid, write_image,
 };
 
 use crate::Error;
@@ -126,6 +129,14 @@ pub enum Action {
         /// The pair slot.
         pair: u32,
         /// The ticket `Writer::set_permission` gave.
+        ticket: u64,
+        /// It is on the disk and in force.
+        ok: bool,
+    },
+    /// The switch of control without confirmation, turned on, entered the
+    /// state (ok) or was dropped (sections 6.6 and 6.7).
+    SettingsDone {
+        /// The ticket `Writer::set_settings` gave.
         ticket: u64,
         /// It is on the disk and in force.
         ok: bool,
@@ -224,11 +235,56 @@ fn control_level(c: Control) -> u8 {
     match c {
         Control::Never => 0,
         Control::Ask => 1,
+        Control::Unattended => 2,
     }
 }
 
 fn control_of(v: u8) -> Control {
-    if v == 0 { Control::Never } else { Control::Ask }
+    match v {
+        0 => Control::Never,
+        1 => Control::Ask,
+        _ => Control::Unattended,
+    }
+}
+
+fn limit_of(v: u8) -> Limit {
+    Limit::from_level(v).unwrap_or(Limit::Unlimited)
+}
+
+/// The levels of the four fields, each growing with what it allows:
+/// screen, control, limit, bit 0 of byte 791.
+fn levels(p: Permissions) -> [u8; 4] {
+    [
+        screen_level(p.screen),
+        control_level(p.control),
+        p.limit.level(),
+        u8::from(p.while_used),
+    ]
+}
+
+/// The permissions of four levels, made canonical by lowering (section
+/// 6.5): the fields that a lower control does not allow go to their lowest
+/// level. Levels taken field by field from canonical states (the minimum
+/// of two, or a raise that ended while another choice waited) can hold a
+/// limit or bit 0 that the control in force does not use; they never act,
+/// and this is how they are told.
+fn canonical_of(l: [u8; 4]) -> Permissions {
+    let control = control_of(l[1]);
+    let mut p = Permissions {
+        screen: screen_of(l[0]),
+        control,
+        limit: limit_of(l[2]),
+        while_used: l[3] != 0,
+    };
+    match control {
+        Control::Never => {
+            p.limit = Limit::Minutes30;
+            p.while_used = false;
+        }
+        Control::Ask => p.while_used = false,
+        Control::Unattended => {}
+    }
+    p
 }
 
 /// One pair of the archive.
@@ -238,8 +294,9 @@ struct Slot {
     wfas: Secret<WFAS_PAIR_LEN>,
     opens: Chain,
     answers: Chain,
-    screen: Perm,
-    control: Perm,
+    /// Screen, control, limit, bit 0 of byte 791: the four permissions of
+    /// section 6.5, each raised or lowered by itself.
+    perms: [Perm; 4],
     /// The number of the last `set_permission` (any modification).
     perm_seq: u64,
 }
@@ -259,14 +316,36 @@ impl Slot {
         }
     }
 
+    /// The record to write: the images of the permissions are always the
+    /// last canonical state given to `set_permission`.
     fn record(&self) -> PairRecord {
+        let p = canonical_of(self.perms.map(|x| x.image));
         PairRecord {
             peer_pub: self.peer,
             name: self.name,
             opens: self.opens.image.duplicate(),
             answers: self.answers.image.duplicate(),
-            screen: screen_of(self.screen.image),
-            control: control_of(self.control.image),
+            screen: p.screen,
+            control: p.control,
+            limit: p.limit,
+            while_used: p.while_used,
+        }
+    }
+
+    fn perms_new(p: Permissions) -> [Perm; 4] {
+        levels(p).map(Perm::new)
+    }
+
+    /// Keep the permissions in force and to write canonical (section 6.5):
+    /// a field the control does not use goes to its lowest level. This only
+    /// lowers, and it keeps each field in force at or below the one to
+    /// write, because the lowering is monotone.
+    fn canonicalize(&mut self) {
+        let state = levels(canonical_of(self.perms.map(|x| x.state)));
+        let image = levels(canonical_of(self.perms.map(|x| x.image)));
+        for ((p, s), i) in self.perms.iter_mut().zip(state).zip(image) {
+            p.state = s;
+            p.image = i;
         }
     }
 }
@@ -287,17 +366,22 @@ struct Raise {
     pair: u32,
     peer: [u8; 32],
     ticket: u64,
-    screen: u8,
-    control: u8,
+    levels: [u8; 4],
 }
 
 /// The permissions a write carries for one pair.
 struct Carried {
     pair: u32,
     peer: [u8; 32],
-    screen: u8,
-    control: u8,
+    levels: [u8; 4],
     perm_seq: u64,
+}
+
+/// The switch of control without confirmation a write carries.
+struct CarriedSwitch {
+    level: u8,
+    seq: u64,
+    tickets: Vec<u64>,
 }
 
 /// Where the store the library waits for comes from.
@@ -351,12 +435,23 @@ struct Flight {
     raises: Vec<Raise>,
     /// The permissions of the image, per pair.
     perms: Vec<Carried>,
+    /// The switch of the image, and the raises of it to answer.
+    switch: CarriedSwitch,
 }
 
 /// The archive writer.
 pub struct Writer {
     device: Secret<DEVICE_RECORD_LEN>,
+    /// The settings to write; every switch is in force at once except
+    /// `unattended`, which follows `switch`.
     settings: Settings,
+    /// The switch of control without confirmation (section 6.7, bit 5):
+    /// raised only by a write that succeeded, lowered at once.
+    switch: Perm,
+    /// The number of the last change of `switch`.
+    switch_seq: u64,
+    /// Raises of the switch not yet carried by a write.
+    switch_raises: Vec<u64>,
     slots: BTreeMap<u32, Slot>,
     /// The last image on the disk.
     disk: Option<SecretBytes>,
@@ -409,8 +504,7 @@ impl Writer {
                             image: p.wfss.answers.duplicate(),
                             seq: 0,
                         },
-                        screen: Perm::new(screen_level(p.wfss.screen)),
-                        control: Perm::new(control_level(p.wfss.control)),
+                        perms: Slot::perms_new(p.wfss.permissions()),
                         perm_seq: 0,
                     },
                 );
@@ -419,9 +513,13 @@ impl Writer {
             copy.expose_mut().copy_from_slice(bytes);
             disk = Some(copy);
         }
+        let switch = Perm::new(u8::from(settings.unattended));
         Ok(Self {
             device: Secret::new(*device),
             settings,
+            switch,
+            switch_seq: 0,
+            switch_raises: Vec::new(),
             slots,
             disk,
             next_write: 1,
@@ -612,8 +710,7 @@ impl Writer {
                     image: r.answers.duplicate(),
                     seq,
                 },
-                screen: Perm::new(screen_level(r.screen)),
-                control: Perm::new(control_level(r.control)),
+                perms: Slot::perms_new(r.permissions()),
                 perm_seq: seq,
             },
         );
@@ -695,14 +792,26 @@ impl Writer {
         Ok(())
     }
 
-    /// New settings (section 6.7): in force at once, written with the next
-    /// write.
-    pub fn set_settings(&mut self, settings: &Settings) -> Result<(), Error> {
+    /// New settings (section 6.7), written with the next write. Every
+    /// switch is in force at once, except the switch of control without
+    /// confirmation when it is turned on: it raises what a peer may do, so
+    /// it is in force only when its write succeeded (section 6.6). Then
+    /// `Some(ticket)`, answered by `Action::SettingsDone`; turned off it is
+    /// in force at once.
+    pub fn set_settings(&mut self, settings: &Settings) -> Result<Option<u64>, Error> {
         self.check()?;
         Settings::parse(&settings.to_bytes())?;
         self.settings = settings.clone();
         self.pending = true;
-        Ok(())
+        let seq = self.seq();
+        self.switch_seq = seq;
+        if !self.switch.set(u8::from(settings.unattended)) {
+            return Ok(None);
+        }
+        let ticket = self.next_ticket;
+        self.next_ticket = self.next_ticket.wrapping_add(1);
+        self.switch_raises.push(ticket);
+        Ok(Some(ticket))
     }
 
     /// The local name the person gave a pair, cleaned as WFAS v3 13.2 and
@@ -719,28 +828,31 @@ impl Writer {
         Ok(())
     }
 
-    /// The permissions of a pair (section 6.5). A lowered one is in force at
-    /// once (it restricts); a raised one only when its write succeeded:
-    /// then `Some(ticket)`, answered by `Action::PermissionDone`.
-    pub fn set_permission(
-        &mut self,
-        pair: u32,
-        screen: Screen,
-        control: Control,
-    ) -> Result<Option<u64>, Error> {
+    /// The permissions of a pair (section 6.5), a canonical state
+    /// ([`WireError::Range`] otherwise). Each of the four fields is taken
+    /// by itself: a lowered one is in force at once (it restricts); a
+    /// raised one only when its write succeeded: then `Some(ticket)`,
+    /// answered by `Action::PermissionDone`.
+    pub fn set_permission(&mut self, pair: u32, perms: &Permissions) -> Result<Option<u64>, Error> {
         self.check()?;
+        if !perms.canonical() {
+            return Err(Error::Format(WireError::Range));
+        }
         if !self.slots.contains_key(&pair) {
             return Err(Error::State);
         }
         let seq = self.seq();
         let s = self.slots.get_mut(&pair).ok_or(Error::State)?;
-        let (sv, cv) = (screen_level(screen), control_level(control));
-        let raised_screen = s.screen.set(sv);
-        let raised_control = s.control.set(cv);
+        let lv = levels(*perms);
+        let mut raised = false;
+        for (p, &v) in s.perms.iter_mut().zip(lv.iter()) {
+            raised |= p.set(v);
+        }
+        s.canonicalize();
         s.perm_seq = seq;
         let peer = s.peer;
         self.pending = true;
-        if !(raised_screen || raised_control) {
+        if !raised {
             return Ok(None);
         }
         let ticket = self.next_ticket;
@@ -749,8 +861,7 @@ impl Writer {
             pair,
             peer,
             ticket,
-            screen: sv,
-            control: cv,
+            levels: lv,
         });
         Ok(Some(ticket))
     }
@@ -811,11 +922,15 @@ impl Writer {
             .map(|(&pair, s)| Carried {
                 pair,
                 peer: s.peer,
-                screen: s.screen.image,
-                control: s.control.image,
+                levels: s.perms.map(|x| x.image),
                 perm_seq: s.perm_seq,
             })
             .collect();
+        let switch = CarriedSwitch {
+            level: self.switch.image,
+            seq: self.switch_seq,
+            tickets: core::mem::take(&mut self.switch_raises),
+        };
         self.flight = Some(Flight {
             write,
             started: now,
@@ -823,6 +938,7 @@ impl Writer {
             asks: core::mem::take(&mut self.asks),
             raises: core::mem::take(&mut self.raises),
             perms,
+            switch,
         });
         self.out.push(Action::Write {
             write,
@@ -928,18 +1044,37 @@ impl Writer {
         for c in &f.perms {
             if let Some(s) = self.slots.get_mut(&c.pair).filter(|s| s.peer == c.peer) {
                 let unchanged = s.perm_seq == c.perm_seq;
-                s.screen.ended(c.screen, ok, unchanged);
-                s.control.ended(c.control, ok, unchanged);
+                for (p, &v) in s.perms.iter_mut().zip(c.levels.iter()) {
+                    p.ended(v, ok, unchanged);
+                }
+                s.canonicalize();
             }
         }
         for r in &f.raises {
             let in_force = self.slots.get(&r.pair).is_some_and(|s| {
-                s.peer == r.peer && s.screen.state >= r.screen && s.control.state >= r.control
+                s.peer == r.peer
+                    && s.perms
+                        .iter()
+                        .zip(r.levels.iter())
+                        .all(|(p, &v)| p.state >= v)
             });
             self.out.push(Action::PermissionDone {
                 pair: r.pair,
                 ticket: r.ticket,
                 ok: ok && in_force,
+            });
+        }
+        let unchanged = self.switch_seq == f.switch.seq;
+        self.switch.ended(f.switch.level, ok, unchanged);
+        if !ok && unchanged {
+            // The image goes back to the switch in force: the next write
+            // carries the value in force, as for a permission.
+            self.settings.unattended = self.switch.image != 0;
+        }
+        for &ticket in &f.switch.tickets {
+            self.out.push(Action::SettingsDone {
+                ticket,
+                ok: ok && self.switch.state != 0,
             });
         }
         let mut lib = None;
@@ -1025,10 +1160,18 @@ impl Writer {
         self.pending
     }
 
-    /// The settings in force.
+    /// The settings to write: in force, except `unattended`
+    /// (`unattended_in_force`).
     #[must_use]
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    /// The switch of control without confirmation in force (section 6.7,
+    /// bit 5).
+    #[must_use]
+    pub fn unattended_in_force(&self) -> bool {
+        self.switch.state != 0
     }
 
     /// The pair slots of the archive, in order.
@@ -1056,11 +1199,20 @@ impl Writer {
         self.slots.get(&pair).map(|s| s.name)
     }
 
-    /// The permissions in force for a pair.
+    /// The permissions in force for a pair, canonical (a field the control
+    /// in force does not use is told at its lowest level).
     #[must_use]
-    pub fn permission(&self, pair: u32) -> Option<(Screen, Control)> {
+    pub fn permission(&self, pair: u32) -> Option<Permissions> {
         self.slots
             .get(&pair)
-            .map(|s| (screen_of(s.screen.state), control_of(s.control.state)))
+            .map(|s| canonical_of(s.perms.map(|x| x.state)))
+    }
+
+    /// The permissions to write for a pair: the last state given.
+    #[must_use]
+    pub fn permission_image(&self, pair: u32) -> Option<Permissions> {
+        self.slots
+            .get(&pair)
+            .map(|s| canonical_of(s.perms.map(|x| x.image)))
     }
 }

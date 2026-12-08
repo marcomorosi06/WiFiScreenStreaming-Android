@@ -51,7 +51,9 @@ use wfss_wire::hs::{
 use wfss_wire::media::{
     self, GroupAddr, GroupFrame, Report, ToT, VideoHead, encode_audio, encode_to_t, encode_video,
 };
-use wfss_wire::store::{IFNAME_LEN, Settings, image_len, write_image};
+use wfss_wire::store::{
+    Control, IFNAME_LEN, Limit, Permissions, Screen, Settings, image_len, write_image,
+};
 
 const FILE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -723,12 +725,28 @@ fn generate() -> String {
          that image with K_arch = 66 x 32 and salt = 77 x 32. The WFAS v3\n\
          device record (40 bytes) and pair record (420 bytes) are opaque to\n\
          WFSS: here they are stand-ins, 5a x 40 and a5 x 420. Last, the\n\
-         name of the temporary file for the random bytes 0123456789abcdef.",
+         name of the temporary file for the random bytes 0123456789abcdef.\n\
+         Then the same record with the screen \"always\", control without\n\
+         confirmation for at most 4 hours, also while A is in use (bytes\n\
+         788 to 791: 02 02 02 01), and the settings with the switch of\n\
+         control without confirmation on (byte 1, bit 5).",
     );
     let mut declared = [0u8; 32];
     declared[..9].copy_from_slice(b"Office PC");
     let record = archive::new_pair(&p.a, 0, Some(&declared)).unwrap();
     out.hex("pair_record", &*record.to_bytes());
+    assert_eq!(record.permissions(), Permissions::PAIRED);
+    let mut free = archive::new_pair(&p.a, 0, Some(&declared)).unwrap();
+    free.set_permissions(&Permissions {
+        screen: Screen::Always,
+        control: Control::Unattended,
+        limit: Limit::Hours4,
+        while_used: true,
+    })
+    .unwrap();
+    let free_bytes = free.to_bytes();
+    assert_eq!(&free_bytes[788..792], &[2, 2, 2, 1]);
+    out.hex("pair_record_without_confirmation", &*free_bytes);
     let mut settings = Settings::default();
     let mut ifname = [0u8; IFNAME_LEN];
     ifname[..5].copy_from_slice(b"wlan0");
@@ -745,6 +763,11 @@ fn generate() -> String {
         &image[..]
     );
     out.hex("archive_file", &file);
+    let switched = Settings {
+        unattended: true,
+        ..settings.clone()
+    };
+    out.hex("settings_without_confirmation", &switched.to_bytes());
     out.text(
         "tmp_name",
         ascii(&archive::tmp_name(&[

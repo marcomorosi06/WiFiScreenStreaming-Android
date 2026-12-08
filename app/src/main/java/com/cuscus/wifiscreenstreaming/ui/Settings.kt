@@ -68,6 +68,7 @@ import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Mouse
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.PhoneAndroid
@@ -278,6 +279,20 @@ fun SettingsScreen(state: HomeState, actions: HomeActions) {
                         checked = state.sound,
                         onChange = { actions.setting("sound", it) },
                         place = Place.First
+                    )
+                    SwitchRow(
+                        icon = Icons.Rounded.Mouse,
+                        title = "Ask for control by itself",
+                        detail = if (state.wantsInput) {
+                            "When the picture opens, and again when a grant expires. For a computer of yours that lets this device in " +
+                                "without confirmation: then you control it at once. Never asked again after a no or Stop and revoke."
+                        } else {
+                            "Turn on Control under How to watch first."
+                        },
+                        checked = state.controlByItself,
+                        enabled = state.wantsInput || state.controlByItself,
+                        onChange = { actions.setting("controlByItself", it) },
+                        place = Place.Middle
                     )
                     SwitchRow(
                         icon = Icons.Rounded.Insights,
@@ -953,7 +968,8 @@ private fun PairRow(pair: WfssPair, place: Place, actions: HomeActions) {
                         onChange = { v -> if (v == 2) always = true else actions.screenPermission(pair, v) }
                     )
                     Text(
-                        "Control: never. This device grants no control to anybody.",
+                        "Control: never. This device grants no control to anybody. To control a computer of yours without a " +
+                            "question there, allow this device on that computer: its Devices page, Control, Without confirmation.",
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant
                     )

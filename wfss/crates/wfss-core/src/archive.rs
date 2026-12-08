@@ -22,7 +22,7 @@ use wfas3_sys::tp;
 use wfss_wire::WireError;
 use wfss_wire::chain::ChainRecord;
 use wfss_wire::store::{
-    ARCHIVE_HEADER_LEN, ARCHIVE_TAG_LEN, ArchiveHeader, Control, Image, PairRecord, Screen,
+    ARCHIVE_HEADER_LEN, ARCHIVE_TAG_LEN, ArchiveHeader, Image, PairRecord, Permissions,
 };
 
 use crate::Error;
@@ -123,9 +123,11 @@ pub fn clean_name(raw: &[u8; 32]) -> [u8; 32] {
 /// (section 6.5): both chains with cur = psk0 of their direction and every
 /// other field zero. `declared` is the name the peer declared at a pairing
 /// made by this application (`WFAS3_EV_PAIRED`): it is proposed as the local
-/// name, cleaned, and the permissions start at "ask every time"; `None` is a
-/// pair found without WFSS, which starts with "never" for both. A guest
-/// pair is never written: refused.
+/// name, cleaned, and the permissions start at "ask every time" with a
+/// limit of 30 minutes (`Permissions::PAIRED`); `None` is a pair found
+/// without WFSS, which starts with "never" for both (`Permissions::NONE`).
+/// Nothing is ever inherited from a pair replaced or removed before. A
+/// guest pair is never written: refused.
 pub fn new_pair(dev: &Device, pair: u32, declared: Option<&[u8; 32]>) -> Result<PairRecord, Error> {
     let info = PairInfo::read(dev, pair)?;
     if info.guest {
@@ -133,17 +135,19 @@ pub fn new_pair(dev: &Device, pair: u32, declared: Option<&[u8; 32]>) -> Result<
     }
     let opens = ChainRecord::new(psk0(dev, pair, &info.opens())?.expose())?;
     let answers = ChainRecord::new(psk0(dev, pair, &info.answers())?.expose())?;
-    let (name, screen, control) = match declared {
-        Some(raw) => (clean_name(raw), Screen::Ask, Control::Ask),
-        None => ([0u8; 32], Screen::Never, Control::Never),
+    let (name, perms) = match declared {
+        Some(raw) => (clean_name(raw), Permissions::PAIRED),
+        None => ([0u8; 32], Permissions::NONE),
     };
     Ok(PairRecord {
         peer_pub: info.peer,
         name,
         opens,
         answers,
-        screen,
-        control,
+        screen: perms.screen,
+        control: perms.control,
+        limit: perms.limit,
+        while_used: perms.while_used,
     })
 }
 

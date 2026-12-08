@@ -359,7 +359,7 @@ mod tests {
     };
     use crate::store::{
         ARCHIVE_TAG_LEN, ArchiveHeader, Control, DEVICE_RECORD_LEN, Image, KEY_FILE_LEN, KeyFile,
-        PAIR_LEN, PairRecord, SETTINGS_LEN, Screen, Settings, WFAS_PAIR_LEN, image_len,
+        Limit, PAIR_LEN, PairRecord, SETTINGS_LEN, Screen, Settings, WFAS_PAIR_LEN, image_len,
         write_image,
     };
 
@@ -519,7 +519,9 @@ mod tests {
             opens: chain(rng, 3),
             answers: chain(rng, 16),
             screen: Screen::Always,
-            control: Control::Ask,
+            control: Control::Unattended,
+            limit: Limit::Hours4,
+            while_used: true,
         }
     }
 

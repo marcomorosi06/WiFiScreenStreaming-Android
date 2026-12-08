@@ -22,7 +22,9 @@
 
 use wfss_core::Error;
 use wfss_core::control::request_code;
-use wfss_core::control_t::{Action, ControlTx, Grantable, Inject, Now, OtherKind, Question};
+use wfss_core::control_t::{
+    Action, ControlTx, Grantable, Inject, Now, OtherKind, Policy, Question,
+};
 use wfss_core::geometry::{Layout, Monitor, Point};
 use wfss_core::session::{Owned, RecordIn};
 
@@ -32,6 +34,12 @@ const CAN: Grantable = Grantable {
     control: true,
     guest: false,
     view_open: true,
+};
+/// Without confirmation, 30 minutes, not while the device is in use.
+const UNATTENDED: Policy = Policy {
+    level: 2,
+    limit_ms: Some(1_800_000),
+    while_used: false,
 };
 
 fn layout(w: u32, h: u32) -> Layout {
@@ -61,8 +69,8 @@ impl Rig {
         c.set_conditions(true, true, now);
         c.geometry(layout(1920, 1080), now);
         c.video_started(now);
-        c.add(1, 10, &K1, CAN, 1).unwrap();
-        c.add(2, 20, &K2, CAN, 1).unwrap();
+        c.add(1, 10, &K1, CAN, Policy::ASK).unwrap();
+        c.add(2, 20, &K2, CAN, Policy::ASK).unwrap();
         let mut r = Self {
             c,
             now,
@@ -528,7 +536,7 @@ fn requests_that_are_ignored() {
             view_open: false,
             ..CAN
         },
-        1,
+        Policy::ASK,
     )
     .unwrap();
     g.rec(3, Some(20));
@@ -583,11 +591,11 @@ fn requests_answered_at_once() {
                         ..CAN
                     }
                 };
-                g.c.add(3, 30, &K1, can, 1).unwrap();
+                g.c.add(3, 30, &K1, can, Policy::ASK).unwrap();
                 g.rec(3, Some(20));
                 v = 3;
             }
-            "permission 0" => g.c.set_permission(10, 0, g.now).unwrap(),
+            "permission 0" => g.c.set_permission(10, Policy::NEVER, g.now).unwrap(),
             "locked" => g.c.set_locked(true, g.now),
             "conditions" => g.c.set_conditions(true, false, g.now),
             "other pending" => {
@@ -595,7 +603,7 @@ fn requests_answered_at_once() {
             }
             "slow" => g.rec(1, Some(151)),
             _ => {
-                g.c.add(3, 30, &K1, CAN, 1).unwrap();
+                g.c.add(3, 30, &K1, CAN, Policy::ASK).unwrap();
                 g.rec(3, None);
                 v = 3;
             }
@@ -894,9 +902,9 @@ fn the_ends_of_a_grant() {
     // Permission lowered: 7; raising during a grant is refused.
     let mut g = Rig::new();
     let e = g.grant(1);
-    assert_eq!(g.c.set_permission(20, 2, g.now), Err(Error::State));
+    assert_eq!(g.c.set_permission(20, UNATTENDED, g.now), Err(Error::State));
     assert_eq!(g.c.reaccept(20, g.now), Err(Error::State));
-    g.c.set_permission(10, 0, g.now).unwrap();
+    g.c.set_permission(10, Policy::NEVER, g.now).unwrap();
     assert_eq!(sent(&g.take(), 1), vec![(7, e + 1)]);
     // Conditions gone: 9.
     let mut g = Rig::new();
@@ -946,7 +954,7 @@ fn the_epoch_65535_is_never_sent() {
     let mut last = 0u16;
     // Each request refused at once (permission 0) spends an epoch; one
     // every 2 s.
-    g.c.set_permission(10, 0, g.now).unwrap();
+    g.c.set_permission(10, Policy::NEVER, g.now).unwrap();
     for round in 0.. {
         assert!(round < 70_000, "the session never closed");
         g.now.raw += 2000;
@@ -992,7 +1000,7 @@ fn mouse_rel_starts_from_the_centre_at_every_step_to_1() {
 #[test]
 fn an_answer_at_once_also_starts_the_2_s() {
     let mut g = Rig::new();
-    g.c.set_permission(10, 0, g.now).unwrap();
+    g.c.set_permission(10, Policy::NEVER, g.now).unwrap();
     assert_eq!(sent(&g.f(1, Owned::ControlRequest), 1), vec![(2, 1)]);
     g.live(1990);
     assert!(g.f(1, Owned::ControlRequest).is_empty());
@@ -1052,7 +1060,7 @@ fn a_yes_or_a_window_when_the_grant_is_no_longer_possible() {
         boot: 100,
     };
     c.set_conditions(true, true, now);
-    c.add(1, 10, &K1, CAN, 1).unwrap();
+    c.add(1, 10, &K1, CAN, Policy::ASK).unwrap();
     c.record(
         1,
         &RecordIn {
@@ -1131,4 +1139,395 @@ fn an_old_echo_between_records_suspends_at_its_instant() {
     assert!(sent(&a, 1).is_empty());
     let a = g.tick(1);
     assert_eq!(sent(&a, 1), vec![(6, e + 1)]);
+}
+
+// Control without confirmation (section 28.1), the limits of the pairs
+// (section 32.1) and the switch of the device (section 6.7, bit 5).
+
+impl Rig {
+    /// The pair of viewer `v` without confirmation, the switch on and the
+    /// device not in use.
+    fn unattended(&mut self, pair: u64, policy: Policy) {
+        self.c.set_permission(pair, policy, self.now).unwrap();
+        self.c.set_unattended(true, self.now).unwrap();
+        self.c.set_in_use(false);
+        self.take();
+    }
+
+    /// Viewer `v` asks and goes to the window without a question; the
+    /// window is accepted (as the application does where there is none);
+    /// then the ACK.
+    fn grant_without_question(&mut self, v: u64) -> u16 {
+        let a = self.f(v, Owned::ControlRequest);
+        assert!(!a.iter().any(|x| matches!(x, Action::Show(_))), "{a:?}");
+        assert!(a.contains(&Action::OpenPortal(v)), "{a:?}");
+        assert!(self.c.unattended(v));
+        self.c.portal_accepted(v, self.now).unwrap();
+        let a = self.take();
+        assert!(a.contains(&Action::Granted(v)), "{a:?}");
+        let (s, e) = self.c.state(v).unwrap();
+        assert_eq!(s, 1);
+        self.f(v, Owned::ControlAck(e));
+        e
+    }
+
+    /// Keep viewer `v` live for `ms`, with a command every 5 minutes so
+    /// that the 10 minutes without commands never pass.
+    fn keep(&mut self, v: u64, ms: u64) -> Vec<Action> {
+        let mut out = Vec::new();
+        let mut left = ms;
+        while left > 0 {
+            let step = left.min(300_000);
+            out.extend(self.live(step));
+            if self.c.state(v).map(|s| s.0) == Some(1) {
+                out.extend(self.f(v, cmd(0x04, &[0, 120, 0, 0])));
+            }
+            left -= step;
+        }
+        out
+    }
+}
+
+fn ended(a: &[Action], v: u64) -> Option<u8> {
+    a.iter().find_map(|x| match x {
+        Action::Ended { viewer, state } if *viewer == v => Some(*state),
+        _ => None,
+    })
+}
+
+#[test]
+fn without_confirmation_needs_the_switch_the_pair_and_a_device_not_in_use() {
+    // The pair at 2 with the switch off: the question and its code, as 1.
+    let mut g = Rig::new();
+    g.c.set_permission(10, UNATTENDED, g.now).unwrap();
+    g.c.set_in_use(false);
+    let a = g.f(1, Owned::ControlRequest);
+    assert!(a.contains(&Action::Show(Question::Control(1))), "{a:?}");
+    assert!(!g.c.unattended(1));
+    // The switch on, the device in use (the start: a device that cannot
+    // tell is in use): the question.
+    let mut g = Rig::new();
+    g.c.set_permission(10, UNATTENDED, g.now).unwrap();
+    g.c.set_unattended(true, g.now).unwrap();
+    let a = g.f(1, Owned::ControlRequest);
+    assert!(a.contains(&Action::Show(Question::Control(1))), "{a:?}");
+    // The same with the pair allowing it while in use: no question.
+    let mut g = Rig::new();
+    g.c.set_permission(
+        10,
+        Policy {
+            while_used: true,
+            ..UNATTENDED
+        },
+        g.now,
+    )
+    .unwrap();
+    g.c.set_unattended(true, g.now).unwrap();
+    g.grant_without_question(1);
+    // The pair at 1 with everything else on: the question.
+    let mut g = Rig::new();
+    g.c.set_unattended(true, g.now).unwrap();
+    g.c.set_in_use(false);
+    let a = g.f(1, Owned::ControlRequest);
+    assert!(a.contains(&Action::Show(Question::Control(1))), "{a:?}");
+    // The pair at 0: 2 at once, whatever the switch.
+    let mut g = Rig::new();
+    g.unattended(10, Policy::NEVER);
+    let a = g.f(1, Owned::ControlRequest);
+    assert_eq!(sent(&a, 1), vec![(2, 1)]);
+}
+
+#[test]
+fn without_confirmation_every_other_condition_holds() {
+    // A guest never (condition 1).
+    let mut g = Rig::new();
+    g.c.add(3, 30, &K1, Grantable { guest: true, ..CAN }, UNATTENDED)
+        .unwrap();
+    g.unattended(30, UNATTENDED);
+    g.rec(3, Some(20));
+    let a = g.f(3, Owned::ControlRequest);
+    assert_eq!(sent(&a, 3), vec![(2, 1)]);
+    // The screen locked: 2 at once (section 30.6).
+    let mut g = Rig::new();
+    g.unattended(10, UNATTENDED);
+    g.c.set_locked(true, g.now);
+    let a = g.f(1, Owned::ControlRequest);
+    assert_eq!(sent(&a, 1), vec![(2, 1)]);
+    // A link too slow (condition 10): 9.
+    let mut g = Rig::new();
+    g.unattended(10, UNATTENDED);
+    g.rec(1, Some(400));
+    let a = g.f(1, Owned::ControlRequest);
+    assert_eq!(sent(&a, 1), vec![(9, 1)]);
+    // Another viewer holds the grant: 8.
+    let mut g = Rig::new();
+    g.unattended(10, UNATTENDED);
+    g.grant(2);
+    let a = g.f(1, Owned::ControlRequest);
+    assert_eq!(sent(&a, 1), vec![(8, 1)]);
+    // The pause after a no holds: the window refused is a no.
+    let mut g = Rig::new();
+    g.unattended(10, UNATTENDED);
+    let a = g.f(1, Owned::ControlRequest);
+    assert!(a.contains(&Action::OpenPortal(1)));
+    g.c.portal_refused(1, g.now).unwrap();
+    assert_eq!(sent(&g.take(), 1), vec![(2, 1)]);
+    g.live(3000);
+    let a = g.f(1, Owned::ControlRequest);
+    assert_eq!(sent(&a, 1), vec![(2, 2)]);
+    assert!(g.c.paused(10, g.now.boot));
+}
+
+#[test]
+fn without_confirmation_there_is_no_question_to_answer() {
+    let mut g = Rig::new();
+    g.unattended(10, UNATTENDED);
+    let a = g.f(1, Owned::ControlRequest);
+    assert!(a.contains(&Action::OpenPortal(1)));
+    assert_eq!(g.c.shown(), Some(Question::Control(1)));
+    g.live(1500);
+    // No yes, no no and no code: there is no question.
+    let code = request_code(&K1, 0).unwrap();
+    assert_eq!(g.c.yes(code, g.now), Err(Error::State));
+    assert_eq!(g.c.no_answer(g.now), Err(Error::State));
+    // The window has its 30 s, as after a yes: then a no, with the pause.
+    let a = g.live(30_000);
+    assert_eq!(sent(&a, 1), vec![(2, 1)]);
+    assert!(a.contains(&Action::ClosePortal(1)), "{a:?}");
+    assert!(!g.c.unattended(1));
+    assert!(g.c.paused(10, g.now.boot));
+}
+
+#[test]
+fn without_confirmation_waits_its_turn_in_the_queue() {
+    let mut g = Rig::new();
+    g.unattended(10, UNATTENDED);
+    // A question of the screen of another pair is shown.
+    g.c.ask(500, OtherKind::Screen, g.now).unwrap();
+    assert!(g.take().contains(&Action::Show(Question::Other(500))));
+    let a = g.f(1, Owned::ControlRequest);
+    assert!(!a.contains(&Action::OpenPortal(1)), "{a:?}");
+    assert!(sent(&a, 1).is_empty());
+    // At its turn: the window, without a question.
+    g.c.answered(500, g.now);
+    let a = g.take();
+    assert!(a.contains(&Action::OpenPortal(1)), "{a:?}");
+    assert!(!a.iter().any(|x| matches!(x, Action::Show(_))), "{a:?}");
+    // The device in use when its turn comes: the question instead.
+    let mut g = Rig::new();
+    g.unattended(10, UNATTENDED);
+    g.c.ask(500, OtherKind::Screen, g.now).unwrap();
+    g.take();
+    g.f(1, Owned::ControlRequest);
+    g.c.set_in_use(true);
+    g.c.answered(500, g.now);
+    let a = g.take();
+    assert!(a.contains(&Action::Show(Question::Control(1))), "{a:?}");
+    assert!(!g.c.unattended(1));
+    // Conditions gone while it waited: 9 at its turn, no window.
+    let mut g = Rig::new();
+    g.unattended(10, UNATTENDED);
+    g.c.ask(500, OtherKind::Screen, g.now).unwrap();
+    g.take();
+    g.f(1, Owned::ControlRequest);
+    g.c.set_conditions(true, true, g.now);
+    g.c.geometry(layout(800, 600), g.now);
+    g.c.answered(500, g.now);
+    let a = g.take();
+    assert_eq!(sent(&a, 1), vec![(9, 1)]);
+    assert!(!a.contains(&Action::OpenPortal(1)), "{a:?}");
+}
+
+#[test]
+fn a_lowering_ends_what_had_no_confirmation() {
+    // To 1: 7 for the grant without confirmation.
+    let mut g = Rig::new();
+    g.unattended(10, UNATTENDED);
+    g.grant_without_question(1);
+    g.c.set_permission(10, Policy::ASK, g.now).unwrap();
+    let a = g.take();
+    assert_eq!(sent(&a, 1), vec![(7, 2)]);
+    assert_eq!(ended(&a, 1), Some(7));
+    assert!(a.contains(&Action::ClosePortal(1)), "{a:?}");
+    assert!(!g.c.unattended(1));
+    // The next request asks.
+    g.live(2100);
+    let a = g.f(1, Owned::ControlRequest);
+    assert!(a.contains(&Action::Show(Question::Control(1))), "{a:?}");
+    // The switch off: 7, for the window too.
+    let mut g = Rig::new();
+    g.unattended(10, UNATTENDED);
+    g.grant_without_question(1);
+    g.c.set_unattended(false, g.now).unwrap();
+    assert_eq!(ended(&g.take(), 1), Some(7));
+    let mut g = Rig::new();
+    g.unattended(10, UNATTENDED);
+    assert!(
+        g.f(1, Owned::ControlRequest)
+            .contains(&Action::OpenPortal(1))
+    );
+    g.c.set_unattended(false, g.now).unwrap();
+    let a = g.take();
+    assert_eq!(sent(&a, 1), vec![(7, 1)]);
+    assert!(a.contains(&Action::ClosePortal(1)), "{a:?}");
+    assert_eq!(g.c.portal_accepted(1, g.now), Err(Error::State));
+    // A grant that had a yes is not touched by a lowering to 1, nor by the
+    // switch.
+    let mut g = Rig::new();
+    g.c.set_permission(10, UNATTENDED, g.now).unwrap();
+    g.grant(1);
+    g.c.set_permission(10, Policy::ASK, g.now).unwrap();
+    g.c.set_unattended(false, g.now).unwrap();
+    assert!(sent(&g.take(), 1).is_empty());
+    assert_eq!(g.c.state(1).map(|s| s.0), Some(1));
+    // "Stop and revoke": 3 and the pair at 0.
+    let mut g = Rig::new();
+    g.unattended(10, UNATTENDED);
+    g.grant_without_question(1);
+    g.c.switch(g.now);
+    let a = g.take();
+    assert_eq!(sent(&a, 1), vec![(3, 2)]);
+    assert!(a.contains(&Action::PermissionLowered(10)), "{a:?}");
+    g.live(2100);
+    let a = g.f(1, Owned::ControlRequest);
+    assert_eq!(sent(&a, 1), vec![(2, 3)]);
+    // The lock: 5.
+    let mut g = Rig::new();
+    g.unattended(10, UNATTENDED);
+    g.grant_without_question(1);
+    g.c.set_locked(true, g.now);
+    assert_eq!(ended(&g.take(), 1), Some(5));
+}
+
+#[test]
+fn nothing_is_raised_during_a_grant() {
+    let mut g = Rig::new();
+    g.grant(1);
+    assert_eq!(g.c.set_unattended(true, g.now), Err(Error::State));
+    let longer = Policy {
+        limit_ms: Some(3_600_000),
+        ..Policy::ASK
+    };
+    assert_eq!(g.c.set_permission(10, longer, g.now), Err(Error::State));
+    assert_eq!(g.c.set_permission(20, UNATTENDED, g.now), Err(Error::State));
+    let unlimited = Policy {
+        limit_ms: None,
+        ..Policy::ASK
+    };
+    assert_eq!(g.c.set_permission(10, unlimited, g.now), Err(Error::State));
+    let mut g = Rig::new();
+    g.unattended(10, UNATTENDED);
+    g.grant_without_question(1);
+    let used = Policy {
+        while_used: true,
+        ..UNATTENDED
+    };
+    assert_eq!(g.c.set_permission(10, used, g.now), Err(Error::State));
+    // The device in use changes nothing in course.
+    g.c.set_in_use(true);
+    assert_eq!(g.c.state(1).map(|s| s.0), Some(1));
+    assert!(g.c.unattended(1));
+    // Lowering always passes.
+    g.c.set_unattended(false, g.now).unwrap();
+}
+
+#[test]
+fn the_limit_of_a_pair() {
+    // One hour: still granted after 59 minutes, 4 at one hour.
+    let mut g = Rig::new();
+    let hour = Policy {
+        limit_ms: Some(3_600_000),
+        ..Policy::ASK
+    };
+    g.c.set_permission(10, hour, g.now).unwrap();
+    g.grant(1);
+    let a = g.keep(1, 3_540_000);
+    assert_eq!(ended(&a, 1), None);
+    let a = g.keep(1, 70_000);
+    assert_eq!(ended(&a, 1), Some(4));
+    // No limit: still granted after two hours, without confirmation too.
+    let mut g = Rig::new();
+    g.unattended(
+        10,
+        Policy {
+            limit_ms: None,
+            ..UNATTENDED
+        },
+    );
+    g.grant_without_question(1);
+    let a = g.keep(1, 7_200_000);
+    assert_eq!(ended(&a, 1), None);
+    assert_eq!(g.c.state(1).map(|s| s.0), Some(1));
+    // The 10 minutes without commands still end it.
+    let a = g.live(600_000);
+    assert_eq!(ended(&a, 1), Some(4));
+    // A shorter limit holds at once: 4 if it is over.
+    let mut g = Rig::new();
+    g.unattended(
+        10,
+        Policy {
+            limit_ms: None,
+            ..UNATTENDED
+        },
+    );
+    g.grant_without_question(1);
+    g.keep(1, 2_000_000);
+    g.c.set_permission(10, UNATTENDED, g.now).unwrap();
+    assert_eq!(ended(&g.take(), 1), Some(4));
+    // Shorter but not over: the grant goes on until the new limit.
+    let mut g = Rig::new();
+    g.c.set_permission(10, hour, g.now).unwrap();
+    g.grant(1);
+    g.keep(1, 600_000);
+    g.c.set_permission(10, Policy::ASK, g.now).unwrap();
+    assert!(sent(&g.take(), 1).is_empty());
+    let a = g.keep(1, 1_200_000);
+    assert_eq!(ended(&a, 1), Some(4));
+}
+
+#[test]
+fn the_policy_of_a_record() {
+    use wfss_core::consts::{CONTROL_LIMIT_MS, CONTROL_MAX_MS};
+    use wfss_wire::store::{Control, Limit, Permissions, Screen};
+    let p = |control, limit, while_used| Permissions {
+        screen: Screen::Ask,
+        control,
+        limit,
+        while_used,
+    };
+    assert_eq!(Policy::of(&Permissions::PAIRED), Policy::ASK);
+    assert_eq!(Policy::of(&Permissions::NONE), Policy::NEVER);
+    assert_eq!(Policy::ASK.limit_ms, Some(CONTROL_MAX_MS));
+    let all = [
+        Limit::Minutes30,
+        Limit::Hour1,
+        Limit::Hours4,
+        Limit::Hours8,
+        Limit::Unlimited,
+    ];
+    for (i, l) in all.into_iter().enumerate() {
+        let x = Policy::of(&p(Control::Unattended, l, true));
+        assert_eq!(x.level, 2);
+        assert!(x.while_used);
+        assert_eq!(x.limit_ms, CONTROL_LIMIT_MS.get(i).copied());
+        // Ask never keeps bit 0; never keeps nothing.
+        assert!(!Policy::of(&p(Control::Ask, l, true)).while_used);
+        assert_eq!(Policy::of(&p(Control::Never, l, true)), Policy::NEVER);
+    }
+    // What raises.
+    assert!(UNATTENDED.raises(&Policy::ASK));
+    assert!(!Policy::ASK.raises(&UNATTENDED));
+    let none = Policy {
+        limit_ms: None,
+        ..Policy::ASK
+    };
+    assert!(none.raises(&Policy::ASK));
+    assert!(!Policy::ASK.raises(&none));
+    let used = Policy {
+        while_used: true,
+        ..UNATTENDED
+    };
+    assert!(used.raises(&UNATTENDED));
+    assert!(!UNATTENDED.raises(&used));
+    assert!(!Policy::ASK.raises(&Policy::ASK));
 }

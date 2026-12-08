@@ -390,8 +390,25 @@ pub const CONTROL_NOS_PAUSE_MS: u64 = 600_000;
 pub const CONTROL_NOS_HOUR: usize = 6;
 /// A grant without commands for this long: 4 (section 32.1).
 pub const CONTROL_IDLE_MS: u64 = 600_000;
-/// A grant ends this long after the yes: 4 (section 32.1).
+/// A grant ends this long after the yes: 4 (section 32.1), with the limit
+/// of the pair at its default (byte 790 at 0, section 6.5).
 pub const CONTROL_MAX_MS: u64 = 1_800_000;
+/// The limit of byte 790 at 1, ms (section 32.1).
+pub const CONTROL_LIMIT_1_MS: u64 = 3_600_000;
+/// The limit of byte 790 at 2, ms (section 32.1).
+pub const CONTROL_LIMIT_2_MS: u64 = 14_400_000;
+/// The limit of byte 790 at 3, ms (section 32.1); at 4 there is none.
+pub const CONTROL_LIMIT_3_MS: u64 = 28_800_000;
+/// The limits of byte 790 from 0 to 3, ms.
+pub const CONTROL_LIMIT_MS: [u64; 4] = [
+    CONTROL_MAX_MS,
+    CONTROL_LIMIT_1_MS,
+    CONTROL_LIMIT_2_MS,
+    CONTROL_LIMIT_3_MS,
+];
+/// The device is in use while its last physical input is younger than this
+/// (section 28.1).
+pub const CONTROL_IN_USE_MS: u64 = 300_000;
 /// The largest step of `MOUSE_REL`, either sign (section 33.1).
 pub const MOUSE_REL_MAX: i16 = 4096;
 /// The largest SCROLL, either sign (section 33.1).

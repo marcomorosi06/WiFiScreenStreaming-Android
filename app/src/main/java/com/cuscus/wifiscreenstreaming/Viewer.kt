@@ -45,7 +45,13 @@ class Viewer(
     private val surface: () -> Surface?,
     private val ui: Ui,
     /** Keeps the Wi-Fi radio out of power save while a session runs. */
-    private val awake: WifiAwake? = null
+    private val awake: WifiAwake? = null,
+    /**
+     * Ask for control by itself: when the picture opens with control
+     * possible, and again after a grant expired (state 4). Never after a no,
+     * Stop and revoke or a permission lowered, which wait for the person.
+     */
+    private val askByItself: () -> Boolean = { false }
 ) : ProtocolRx {
 
     /** What the person asked for this session. */
@@ -285,6 +291,8 @@ class Viewer(
             }
         }
         ui.opened(waiting, controlPossible)
+        // A request only after the yes of the other side (VIEW_STATE 1, section 30.6).
+        if (!waiting && controlPossible && askByItself()) askLater(AUTO_ASK_AT_OPEN_MS)
     }
 
     override fun onVideoConfig(e: WfssEvent.VideoConfig) {
@@ -347,6 +355,15 @@ class Viewer(
         controlling = e.state == 1
         if (e.state != 1 && !e.asking) asked = false
         ui.control(e.state, e.code, e.asking)
+        // Expired: asked again once the 2.1 s between requests have passed (section 30.6).
+        if (e.state == 4 && askByItself()) askLater(AUTO_ASK_AFTER_EXPIRY_MS)
+    }
+
+    /** Asks for control after [delayMs], if it is still not held nor asked. */
+    private fun askLater(delayMs: Long) {
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            if (running && controlPossible && !controlling && !asked && askByItself()) requestControl()
+        }, delayMs)
     }
 
     override fun onState(e: WfssEvent.State) {
@@ -395,5 +412,9 @@ class Viewer(
     private companion object {
         /** Section 35: behind or without a frame for more than this, commands pause. */
         const val LATE_MS = 500L
+
+        /** Asking by itself: after the picture opens, and after an expiry (more than the 2.1 s of section 30.6). */
+        const val AUTO_ASK_AT_OPEN_MS = 1_000L
+        const val AUTO_ASK_AFTER_EXPIRY_MS = 2_500L
     }
 }

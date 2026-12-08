@@ -105,9 +105,10 @@ fn chain_round_trip_and_push() {
 fn pair_record_canonical() {
     let b: [u8; PAIR_LEN] = kani::any();
     if let Ok(p) = PairRecord::parse(&b) {
-        let once = p.to_bytes();
-        let again = PairRecord::parse(&once);
-        assert!(again.is_ok_and(|q| *q.to_bytes() == *once));
+        // One state, one record: what parses is written back byte for
+        // byte, and its permissions are canonical (section 6.5).
+        assert!(*p.to_bytes() == b);
+        assert!(p.permissions().canonical());
     }
 }
 

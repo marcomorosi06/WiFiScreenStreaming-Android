@@ -9,7 +9,7 @@ interoperate.
 ## Where it is specified
 
 Everything is in the bundle in [`wfss/`](wfss/), the publication of
-2 December 2026, kept exactly as published:
+7 December 2026, kept exactly as published:
 
 | What | Where |
 | ---- | ----- |
@@ -88,7 +88,12 @@ and only a pairing window with a PIN sends a beacon, for its two minutes.
 Each side gives the pair its own name and shows the code of the pair
 (section 6.5), the same on both devices. On T every pair has a screen
 permission (never, ask every time, always) and a control permission
-(never, ask every time).
+(never, ask every time, without confirmation, section 28.1), with the
+longest a grant lasts and the use while in use (section 6.5). This app, as
+T, grants no control (section 34): its pairs keep the control permission
+at never. As R it works with a computer that lets it in without
+confirmation exactly as with any other: nothing changes on the wire, the
+answer simply comes at once.
 
 ## What changed from the previous protocol
 

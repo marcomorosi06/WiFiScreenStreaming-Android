@@ -104,7 +104,7 @@ while sharing.
 
 | Data | Where | Lifetime |
 | ---- | ----- | -------- |
-| settings | SharedPreferences `wss` | until changed or erased |
+| settings | SharedPreferences `wss` (also `controlByItself`: ask for control by itself) | until changed or erased |
 | One each: per paired PC (`cells.<id of the pair>`), the largest row of screens seen and the rows shown whole; a few numbers, no names | SharedPreferences `wss` | until the pair is removed, or everything is erased |
 | frames of the camera, while the scanner of a pairing code is open | memory, one frame at a time, wiped after each look | until the next frame; the camera is off when the scanner closes |
 | the events of this run (Settings > Diagnostics) | memory | until the app closes |

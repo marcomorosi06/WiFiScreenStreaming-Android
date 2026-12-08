@@ -27,13 +27,23 @@
 //   appears, three wrong codes or 30 s are a no, the window of the portal
 //   within 30 s of the yes; the pause after a no (60 s, 10 minutes after 3
 //   noes in 10 minutes, the proposal at the sixth in an hour).
+// - Without confirmation (section 28.1): with the switch of the device on,
+//   the control permission of the pair at 2 and, unless the pair allows it
+//   while the device is in use, the device not in use, a request that
+//   reaches its turn in the queue skips the question and its code and goes
+//   straight to the window of the portal (on the desktops whose portal has
+//   one; the application accepts it at once where there is none). Every
+//   other condition and end holds as with a yes. A lowering of the pair
+//   below 2, or the switch turned off, ends with 7 the grant and the
+//   request that had no confirmation.
 // - The grant (sections 30.4, 30.5, 32): silence or echo beyond 500 ms and
 //   a change of geometry give 6 (only from 1); the resume on a PONG of a
 //   PING sent at or after the entry into 6 with a round trip up to 150 ms,
 //   or at the start of the video with the new geometry, with conditions 3
 //   to 5 evaluated again; 30 s in 6 give 9; 10 minutes without commands or
-//   30 minutes from the yes give 4; the causes in the order 7, 3, 5, 9, 4,
-//   0.
+//   the limit of the pair from the start of the grant (30 minutes by
+//   default, none at all for byte 790 at 4) give 4; the causes in the order
+//   7, 3, 5, 9, 4, 0.
 // - The commands (section 33): the bucket of T (2048 tokens, 10 at every
 //   valid record of R); TEXT gathered up to 4096 bytes and applied whole,
 //   only without modifiers, without the characters not assigned; between
@@ -52,10 +62,11 @@ use alloc::vec::Vec;
 
 use wfss_wire::cmd::{self, Command};
 use wfss_wire::hid;
+use wfss_wire::store::{Control, Limit, Permissions};
 
 use crate::Error;
 use crate::consts::{
-    CONTROL_CODE_TRIES, CONTROL_ECHO_MAX_MS, CONTROL_EPOCH_MAX, CONTROL_IDLE_MS, CONTROL_MAX_MS,
+    CONTROL_CODE_TRIES, CONTROL_ECHO_MAX_MS, CONTROL_EPOCH_MAX, CONTROL_IDLE_MS, CONTROL_LIMIT_MS,
     CONTROL_NOS, CONTROL_NOS_HOUR, CONTROL_NOS_PAUSE_MS, CONTROL_NOS_WINDOW_MS, CONTROL_PAUSE_MS,
     CONTROL_QUESTION_MS, CONTROL_REQUEST_GAP_MS, CONTROL_RESUME_RTT_MS, CONTROL_SILENCE_MS,
     CONTROL_SUSPEND_MAX_MS, CONTROL_WINDOW_MS, CONTROL_YES_DELAY_MS, KEYS_DOWN_MAX, T_TOKENS,
@@ -77,6 +88,76 @@ pub struct Now {
     pub raw: u64,
     /// The boot clock, ms.
     pub boot: u64,
+}
+
+/// The control permission of a pair as the machine uses it: bytes 789 to
+/// 791 of its record (section 6.5), in force.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Policy {
+    /// 0 never, 1 ask every time, 2 without confirmation.
+    pub level: u8,
+    /// The longest a grant lasts from its start, ms; `None`: no limit.
+    pub limit_ms: Option<u64>,
+    /// Without confirmation even while the device is in use.
+    pub while_used: bool,
+}
+
+impl Policy {
+    /// Never.
+    pub const NEVER: Self = Self {
+        level: 0,
+        limit_ms: Some(CONTROL_LIMIT_MS[0]),
+        while_used: false,
+    };
+
+    /// Ask every time, for at most 30 minutes.
+    pub const ASK: Self = Self {
+        level: 1,
+        limit_ms: Some(CONTROL_LIMIT_MS[0]),
+        while_used: false,
+    };
+
+    /// The policy of the permissions of a record. A field that the level
+    /// does not use is taken at its lowest (as a canonical record holds it).
+    #[must_use]
+    pub fn of(p: &Permissions) -> Self {
+        let level = match p.control {
+            Control::Never => 0,
+            Control::Ask => 1,
+            Control::Unattended => 2,
+        };
+        let limit_ms = match p.limit {
+            Limit::Minutes30 => Some(CONTROL_LIMIT_MS[0]),
+            Limit::Hour1 => Some(CONTROL_LIMIT_MS[1]),
+            Limit::Hours4 => Some(CONTROL_LIMIT_MS[2]),
+            Limit::Hours8 => Some(CONTROL_LIMIT_MS[3]),
+            Limit::Unlimited => None,
+        };
+        match level {
+            0 => Self::NEVER,
+            1 => Self {
+                level,
+                limit_ms,
+                while_used: false,
+            },
+            _ => Self {
+                level,
+                limit_ms,
+                while_used: p.while_used,
+            },
+        }
+    }
+
+    /// `self` allows more than `from` in any of its fields.
+    #[must_use]
+    pub fn raises(&self, from: &Self) -> bool {
+        let longer = match (self.limit_ms, from.limit_ms) {
+            (None, Some(_)) => true,
+            (Some(a), Some(b)) => a > b,
+            _ => false,
+        };
+        self.level > from.level || longer || (self.while_used && !from.while_used)
+    }
 }
 
 /// What a viewer may ask, from its session.
@@ -252,19 +333,32 @@ struct Viewer {
     six: Option<(u64, u64, Six, bool)>,
     granted_at: u64,
     last_cmd: u64,
+    /// Its request or grant had no confirmation (section 28.1).
+    unattended: bool,
     closed: bool,
     /// Requests ignored (section 30.6): never for an honest R.
     ignored: u32,
 }
 
 /// One pair: its control permission and its noes.
-#[derive(Default)]
 struct Pair {
     id: u64,
-    permission: u8,
+    policy: Policy,
     pause_until: Option<u64>,
     noes: Vec<u64>,
     ten_from: u64,
+}
+
+impl Pair {
+    fn new(id: u64) -> Self {
+        Self {
+            id,
+            policy: Policy::NEVER,
+            pause_until: None,
+            noes: Vec::new(),
+            ten_from: 0,
+        }
+    }
 }
 
 /// An entry of the queue of the questions.
@@ -291,6 +385,12 @@ pub struct ControlTx {
     layout: Option<Layout>,
     next_layout: Option<Layout>,
     block_super: bool,
+    /// The switch of control without confirmation of the device, in force
+    /// (section 6.7, bit 5).
+    switch: bool,
+    /// The device is in use (section 28.1); true until the application
+    /// says otherwise, so a device that cannot tell is always in use.
+    in_use: bool,
     out: Vec<Action>,
 }
 
@@ -329,6 +429,8 @@ impl ControlTx {
             layout: None,
             next_layout: None,
             block_super: false,
+            switch: false,
+            in_use: true,
             out: Vec::new(),
         }
     }
@@ -399,19 +501,35 @@ impl ControlTx {
 
     fn pair_mut(&mut self, id: u64) -> Option<&mut Pair> {
         if !self.pairs.iter().any(|p| p.id == id) {
-            self.pairs.push(Pair {
-                id,
-                ..Pair::default()
-            });
+            self.pairs.push(Pair::new(id));
         }
         self.pairs.iter_mut().find(|p| p.id == id)
     }
 
-    fn permission(&self, pair: u64) -> u8 {
+    fn policy(&self, pair: u64) -> Policy {
         self.pairs
             .iter()
             .find(|p| p.id == pair)
-            .map_or(0, |p| p.permission)
+            .map_or(Policy::NEVER, |p| p.policy)
+    }
+
+    fn permission(&self, pair: u64) -> u8 {
+        self.policy(pair).level
+    }
+
+    /// A request of this pair that reaches its turn now goes without a
+    /// question (section 28.1).
+    fn without_confirmation(&self, pair: u64) -> bool {
+        let p = self.policy(pair);
+        self.switch && p.level == 2 && (p.while_used || !self.in_use)
+    }
+
+    /// The request or the grant of the viewer had no confirmation.
+    #[must_use]
+    pub fn unattended(&self, viewer: u64) -> bool {
+        self.viewers
+            .iter()
+            .any(|x| x.id == viewer && !x.closed && x.unattended)
     }
 
     fn id_of(&self, i: usize) -> Option<u64> {
@@ -419,7 +537,7 @@ impl ControlTx {
     }
 
     /// A session of a viewer of the pair `pair`, with its `K_code` and what
-    /// it may ask; the control permission of the pair is `permission`.
+    /// it may ask; the control permission of the pair in force is `policy`.
     /// [`Error::State`] if the viewer is already there.
     pub fn add(
         &mut self,
@@ -427,13 +545,13 @@ impl ControlTx {
         pair: u64,
         k_code: &[u8; 32],
         can: Grantable,
-        permission: u8,
+        policy: Policy,
     ) -> Result<(), Error> {
         if self.viewers.iter().any(|x| x.id == viewer) {
             return Err(Error::State);
         }
         if let Some(p) = self.pair_mut(pair) {
-            p.permission = permission;
+            p.policy = policy;
         }
         self.viewers.push(Viewer {
             id: viewer,
@@ -456,6 +574,7 @@ impl ControlTx {
             six: None,
             granted_at: 0,
             last_cmd: 0,
+            unattended: false,
             closed: false,
             ignored: 0,
         });
@@ -595,6 +714,12 @@ impl ControlTx {
                 state: s,
             });
         }
+        if s != 1
+            && s != 6
+            && let Some(x) = self.viewers.get_mut(i)
+        {
+            x.unattended = false;
+        }
         if next == CONTROL_EPOCH_MAX {
             // Never the epoch 65535: the session closes (section 30.1).
             self.gone(i, now);
@@ -709,9 +834,27 @@ impl ControlTx {
                     self.change(i, 9, now);
                     continue;
                 }
+                let pair = self.viewers.get(i).map(|x| x.pair);
+                let auto = pair.is_some_and(|p| self.without_confirmation(p));
+                if auto && !self.grantable(i, now) {
+                    // The conditions of a grant are gone while it waited:
+                    // as a yes that finds them gone (section 31.1).
+                    self.change(i, 9, now);
+                    continue;
+                }
                 if let Some(x) = self.viewers.get_mut(i)
                     && let Some((code, _)) = x.pending
                 {
+                    if auto {
+                        // Section 28.1: no question and no code; the
+                        // window of the portal, as after a yes. It holds
+                        // the place of the question until it ends.
+                        x.unattended = true;
+                        x.pending = Some((code, Stage::Window { since: now.boot }));
+                        self.shown = Some((e.q, now.boot));
+                        self.out.push(Action::OpenPortal(v));
+                        return;
+                    }
                     x.pending = Some((
                         code,
                         Stage::Asking {
@@ -881,29 +1024,68 @@ impl ControlTx {
         {
             self.change(i, 3, now);
             if let Some(p) = self.pair_mut(pair) {
-                p.permission = 0;
+                p.policy = Policy::NEVER;
             }
             self.out.push(Action::PermissionLowered(pair));
         }
         self.show_next(now);
     }
 
-    /// The control permission of a pair. Lowering to 0 ends its grant and
-    /// its request with 7; raising is refused during a grant.
-    pub fn set_permission(&mut self, pair: u64, permission: u8, now: Now) -> Result<(), Error> {
-        if permission > self.permission(pair) && self.holder.is_some() {
+    /// The control permission of a pair, in force. Lowering to 0 ends its
+    /// grant and its request with 7; lowering below 2 ends with 7 those
+    /// that had no confirmation (section 28.1); a shorter limit holds at
+    /// once for the grant in course (4 at once if it is over).
+    /// Raising any field is refused during a grant (section 32.3).
+    pub fn set_permission(&mut self, pair: u64, policy: Policy, now: Now) -> Result<(), Error> {
+        if policy.raises(&self.policy(pair)) && self.holder.is_some() {
             return Err(Error::State);
         }
         if let Some(p) = self.pair_mut(pair) {
-            p.permission = permission;
+            p.policy = policy;
         }
-        if permission == 0 {
-            for i in self.involved(Some(pair)) {
+        for i in self.involved(Some(pair)) {
+            let Some(x) = self.viewers.get(i) else {
+                continue;
+            };
+            let over = self.holder == Some(x.id)
+                && policy
+                    .limit_ms
+                    .is_some_and(|m| now.boot.saturating_sub(x.granted_at) >= m);
+            if policy.level == 0 || (policy.level < 2 && x.unattended) {
                 self.change(i, 7, now);
+            } else if over {
+                // A shorter limit holds at once (section 32.1).
+                self.change(i, 4, now);
             }
         }
         self.show_next(now);
         Ok(())
+    }
+
+    /// The switch of control without confirmation of the device, in force
+    /// (section 6.7, bit 5). Turned off, it ends with 7 every grant and
+    /// request that had no confirmation; turning it on is refused during a
+    /// grant (section 32.3).
+    pub fn set_unattended(&mut self, on: bool, now: Now) -> Result<(), Error> {
+        if on && !self.switch && self.holder.is_some() {
+            return Err(Error::State);
+        }
+        self.switch = on;
+        if !on {
+            for i in self.involved(None) {
+                if self.viewers.get(i).is_some_and(|x| x.unattended) {
+                    self.change(i, 7, now);
+                }
+            }
+        }
+        self.show_next(now);
+        Ok(())
+    }
+
+    /// The device is in use, or not (section 28.1): it decides only for the
+    /// requests that reach their turn after it, never a grant in course.
+    pub fn set_in_use(&mut self, in_use: bool) {
+        self.in_use = in_use;
     }
 
     /// The button "accept the requests of `<name>` again" (section 31.4): a
@@ -1274,7 +1456,8 @@ impl ControlTx {
             let old = x
                 .echo_base
                 .is_none_or(|b| now.raw.saturating_sub(b) > CONTROL_ECHO_MAX_MS);
-            let too_long = now.boot.saturating_sub(x.granted_at) >= CONTROL_MAX_MS
+            let limit = self.policy(x.pair).limit_ms;
+            let too_long = limit.is_some_and(|m| now.boot.saturating_sub(x.granted_at) >= m)
                 || now.boot.saturating_sub(x.last_cmd) >= CONTROL_IDLE_MS;
             let six_over = x
                 .six

@@ -152,6 +152,13 @@ pub mod cmd {
     pub const CONDITIONS_GONE: u8 = 0x25;
     pub const PAUSED: u8 = 0x26;
     pub const KEEP_PAIR: u8 = 0x27;
+    /// Milliseconds since the last physical input of this device, not
+    /// counting what WFSS injected: u32, `u32::MAX` when it cannot be told
+    /// (section 28.1: then the device is in use).
+    pub const IN_USE: u8 = 0x28;
+    /// The switch of control without confirmation (section 6.7, bit 5),
+    /// from a gesture of the person: bool. `cmd::SETTINGS` never changes it.
+    pub const UNATTENDED: u8 = 0x29;
 }
 
 /// Input kinds of `cmd::INPUT`.
@@ -196,6 +203,9 @@ pub mod ev {
     pub const PAUSE: u8 = 0x1D;
     pub const FATAL: u8 = 0x1E;
     pub const FORGET_ASKED: u8 = 0x1F;
+    /// The switch of control without confirmation: in force, and as it
+    /// will be written (section 6.7, bit 5).
+    pub const SWITCH: u8 = 0x20;
 }
 
 /// States of `ev::WATCH`.
@@ -233,6 +243,9 @@ pub mod notice {
     pub const REMOVED_BY_PEER: u16 = 10;
     /// R closes because a media datagram failed its checks (value: the pair).
     pub const MEDIA_REFUSED: u16 = 11;
+    /// The control without confirmation of a pair went back to "ask" after
+    /// an alarm of its keys (value: the pair; section 28.1).
+    pub const UNATTENDED_LOWERED: u16 = 12;
 }
 
 /// Kinds of `ev::INJECT`.

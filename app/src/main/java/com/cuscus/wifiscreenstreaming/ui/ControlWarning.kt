@@ -48,7 +48,8 @@ fun ControlWarningDialog(onCancel: () -> Unit, onContinue: () -> Unit) {
         onDismiss = onCancel
     ) {
         Text(
-            "Every grant needs a yes on the controlled device, with a code shown on the device that asks, and ends after 30 minutes at most. " +
+            "Every grant needs a yes on the controlled device, with a code shown on the device that asks, unless the person there chose " +
+                "control without confirmation for this device. A grant ends after 30 minutes, or after the limit chosen there. " +
                 "Locking the screen or Stop and revoke ends it at once.",
             style = MaterialTheme.typography.bodyMedium
         )

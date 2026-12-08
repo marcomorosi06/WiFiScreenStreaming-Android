@@ -29,7 +29,19 @@ use wfss_core::keys::PairInfo;
 use wfss_core::writer::{Action, Side, Writer};
 use wfss_wire::WireError;
 use wfss_wire::chain::ChainRecord;
-use wfss_wire::store::{Control, Image, PairRecord, Screen, Settings, image_len, write_image};
+use wfss_wire::store::{
+    Control, Image, Limit, PairRecord, Permissions, Screen, Settings, image_len, write_image,
+};
+
+/// Screen and control, with the limit at 30 minutes.
+fn perm(screen: Screen, control: Control) -> Permissions {
+    Permissions {
+        screen,
+        control,
+        limit: Limit::Minutes30,
+        while_used: false,
+    }
+}
 
 const K: [u8; 32] = [0x4B; 32];
 
@@ -206,7 +218,7 @@ fn a_start_with_an_archive_imports_its_pairs() {
     assert_eq!(app.w.pairs().collect::<Vec<_>>(), vec![0]);
     assert_eq!(app.w.peer(0), Some(pub_b));
     assert_eq!(app.w.settings().max_viewers, 2);
-    assert_eq!(app.w.permission(0), Some((Screen::Ask, Control::Ask)));
+    assert_eq!(app.w.permission(0), Some(perm(Screen::Ask, Control::Ask)));
     let mut name = [0u8; 32];
     name[..5].copy_from_slice(b"Tower");
     assert_eq!(app.w.name(0), Some(name));
@@ -321,14 +333,17 @@ fn restricting_changes_stay_after_a_failure() {
     app.w.dirty_chain(0, Side::Opens, &blocked).unwrap();
     assert_eq!(
         app.w
-            .set_permission(0, Screen::Never, Control::Never)
+            .set_permission(0, &perm(Screen::Never, Control::Never))
             .unwrap(),
         None
     );
     let w1 = app.write();
     let a = app.done(w1.write, false);
     assert!(a.iter().any(|x| matches!(x, Action::Failed)));
-    assert_eq!(app.w.permission(0), Some((Screen::Never, Control::Never)));
+    assert_eq!(
+        app.w.permission(0),
+        Some(perm(Screen::Never, Control::Never))
+    );
     assert_eq!(
         bytes(&app.w.record(0, Side::Opens).unwrap()),
         bytes(&blocked)
@@ -404,7 +419,7 @@ fn a_removed_pair_holds_at_once() {
     assert_eq!(app.w.peer(0), None);
     assert!(
         app.w
-            .set_permission(0, Screen::Always, Control::Ask)
+            .set_permission(0, &perm(Screen::Always, Control::Ask))
             .is_err()
     );
     app.w
@@ -432,10 +447,10 @@ fn permissions_raised_lowered_and_failed() {
     // A raise: in force only after its write.
     let t = app
         .w
-        .set_permission(0, Screen::Always, Control::Ask)
+        .set_permission(0, &perm(Screen::Always, Control::Ask))
         .unwrap()
         .unwrap();
-    assert_eq!(app.w.permission(0), Some((Screen::Ask, Control::Ask)));
+    assert_eq!(app.w.permission(0), Some(perm(Screen::Ask, Control::Ask)));
     let (w1, a) = app.write_ok();
     let p = Image::parse(&w1.image).unwrap().pair(0).unwrap().wfss;
     assert_eq!(p.screen, Screen::Always);
@@ -443,21 +458,24 @@ fn permissions_raised_lowered_and_failed() {
         x,
         Action::PermissionDone { ticket, ok: true, pair: 0 } if *ticket == t
     )));
-    assert_eq!(app.w.permission(0), Some((Screen::Always, Control::Ask)));
+    assert_eq!(
+        app.w.permission(0),
+        Some(perm(Screen::Always, Control::Ask))
+    );
     // A lowering: in force at once, no answer.
     assert_eq!(
         app.w
-            .set_permission(0, Screen::Never, Control::Ask)
+            .set_permission(0, &perm(Screen::Never, Control::Ask))
             .unwrap(),
         None
     );
-    assert_eq!(app.w.permission(0), Some((Screen::Never, Control::Ask)));
+    assert_eq!(app.w.permission(0), Some(perm(Screen::Never, Control::Ask)));
     let _ = app.write_ok();
     // A raise whose write fails is dropped, and the next write carries the
     // value in force.
     let t = app
         .w
-        .set_permission(0, Screen::Ask, Control::Ask)
+        .set_permission(0, &perm(Screen::Ask, Control::Ask))
         .unwrap()
         .unwrap();
     let w = app.write();
@@ -466,7 +484,7 @@ fn permissions_raised_lowered_and_failed() {
         x,
         Action::PermissionDone { ticket, ok: false, .. } if *ticket == t
     )));
-    assert_eq!(app.w.permission(0), Some((Screen::Never, Control::Ask)));
+    assert_eq!(app.w.permission(0), Some(perm(Screen::Never, Control::Ask)));
     app.now += 1_000;
     let w = app.write();
     let p = Image::parse(&w.image).unwrap().pair(0).unwrap().wfss;
@@ -475,19 +493,22 @@ fn permissions_raised_lowered_and_failed() {
     let _ = app.done(w.write, true);
     let t = app
         .w
-        .set_permission(0, Screen::Always, Control::Ask)
+        .set_permission(0, &perm(Screen::Always, Control::Ask))
         .unwrap()
         .unwrap();
     let w = app.write();
     app.w
-        .set_permission(0, Screen::Never, Control::Never)
+        .set_permission(0, &perm(Screen::Never, Control::Never))
         .unwrap();
     let a = app.done(w.write, true);
     assert!(a.iter().any(|x| matches!(
         x,
         Action::PermissionDone { ticket, ok: false, .. } if *ticket == t
     )));
-    assert_eq!(app.w.permission(0), Some((Screen::Never, Control::Never)));
+    assert_eq!(
+        app.w.permission(0),
+        Some(perm(Screen::Never, Control::Never))
+    );
 }
 
 #[test]
@@ -539,7 +560,10 @@ fn a_store_of_a_pair_the_archive_lacks_adds_it() {
     app.out = out;
     assert_eq!(app.w.peer(1), Some(peer));
     assert_eq!(app.w.name(1), Some([0; 32]));
-    assert_eq!(app.w.permission(1), Some((Screen::Never, Control::Never)));
+    assert_eq!(
+        app.w.permission(1),
+        Some(perm(Screen::Never, Control::Never))
+    );
     let info = PairInfo::read(&app.dev, 1).unwrap();
     let p0 = wfss_core::keys::psk0(&app.dev, 1, &info.opens()).unwrap();
     assert_eq!(
@@ -656,4 +680,125 @@ fn records_and_settings_out_of_their_ranges_are_refused() {
             ..Settings::default()
         }
     );
+}
+
+#[test]
+fn the_fields_of_control_each_by_itself() {
+    let (file, _, _) = archive_of_a(None);
+    let mut app = started(Some(&file));
+    let free = Permissions {
+        screen: Screen::Always,
+        control: Control::Unattended,
+        limit: Limit::Hours8,
+        while_used: true,
+    };
+    // A state that is not canonical is refused and changes nothing.
+    let ask_used = Permissions {
+        while_used: true,
+        ..perm(Screen::Ask, Control::Ask)
+    };
+    assert!(app.w.set_permission(0, &ask_used).is_err());
+    let never_long = Permissions {
+        limit: Limit::Hour1,
+        ..perm(Screen::Ask, Control::Never)
+    };
+    assert!(app.w.set_permission(0, &never_long).is_err());
+    assert!(!app.w.pending());
+    // Every field raised: in force only after the write.
+    let t = app.w.set_permission(0, &free).unwrap().unwrap();
+    assert_eq!(app.w.permission(0), Some(perm(Screen::Ask, Control::Ask)));
+    assert_eq!(app.w.permission_image(0), Some(free));
+    let (w1, a) = app.write_ok();
+    let p = Image::parse(&w1.image).unwrap().pair(0).unwrap().wfss;
+    assert_eq!(p.permissions(), free);
+    assert!(a.iter().any(|x| matches!(
+        x,
+        Action::PermissionDone { ticket, ok: true, .. } if *ticket == t
+    )));
+    assert_eq!(app.w.permission(0), Some(free));
+    // A lowering of the control to 1 with a longer nothing: at once, and
+    // bit 0 goes with it (canonical).
+    let ask_8 = Permissions {
+        limit: Limit::Hours8,
+        ..perm(Screen::Always, Control::Ask)
+    };
+    assert_eq!(app.w.set_permission(0, &ask_8).unwrap(), None);
+    assert_eq!(app.w.permission(0), Some(ask_8));
+    let _ = app.write_ok();
+    // A mixed change: the control raised again, the limit lowered. The
+    // lowering holds at once, the raise waits; a failed write drops only
+    // the raise.
+    let mixed = Permissions {
+        limit: Limit::Minutes30,
+        ..free
+    };
+    let t = app.w.set_permission(0, &mixed).unwrap().unwrap();
+    let now = Permissions {
+        limit: Limit::Minutes30,
+        ..ask_8
+    };
+    assert_eq!(app.w.permission(0), Some(now));
+    let w = app.write();
+    let a = app.done(w.write, false);
+    assert!(a.iter().any(|x| matches!(
+        x,
+        Action::PermissionDone { ticket, ok: false, .. } if *ticket == t
+    )));
+    assert_eq!(app.w.permission(0), Some(now));
+    assert_eq!(app.w.permission_image(0), Some(now));
+    // The next write carries what is in force.
+    app.now += 2_000;
+    let (w2, _) = app.write_ok();
+    let p = Image::parse(&w2.image).unwrap().pair(0).unwrap().wfss;
+    assert_eq!(p.permissions(), now);
+}
+
+#[test]
+fn the_switch_of_control_without_confirmation() {
+    let (file, _, _) = archive_of_a(None);
+    let mut app = started(Some(&file));
+    assert!(!app.w.unattended_in_force());
+    let on = Settings {
+        unattended: true,
+        ..app.w.settings().clone()
+    };
+    // Turned on: in force only after its write.
+    let t = app.w.set_settings(&on).unwrap().unwrap();
+    assert!(!app.w.unattended_in_force());
+    assert!(app.w.settings().unattended);
+    let (w1, a) = app.write_ok();
+    assert!(Image::parse(&w1.image).unwrap().settings().unattended);
+    assert!(a.iter().any(|x| matches!(
+        x,
+        Action::SettingsDone { ticket, ok: true } if *ticket == t
+    )));
+    assert!(app.w.unattended_in_force());
+    // Another setting changed while it is on: no ticket.
+    let more = Settings {
+        dscp: false,
+        ..on.clone()
+    };
+    assert_eq!(app.w.set_settings(&more).unwrap(), None);
+    // Turned off: at once.
+    let off = Settings {
+        unattended: false,
+        ..more.clone()
+    };
+    assert_eq!(app.w.set_settings(&off).unwrap(), None);
+    assert!(!app.w.unattended_in_force());
+    let _ = app.write_ok();
+    // Turned on, and the write fails: it stays off, and so does the image.
+    let t = app.w.set_settings(&more).unwrap().unwrap();
+    let w = app.write();
+    let a = app.done(w.write, false);
+    assert!(a.iter().any(|x| matches!(
+        x,
+        Action::SettingsDone { ticket, ok: false } if *ticket == t
+    )));
+    assert!(!app.w.unattended_in_force());
+    assert!(!app.w.settings().unattended);
+    app.now += 2_000;
+    let (w2, a) = app.write_ok();
+    assert!(!Image::parse(&w2.image).unwrap().settings().unattended);
+    assert!(!a.iter().any(|x| matches!(x, Action::SettingsDone { .. })));
 }

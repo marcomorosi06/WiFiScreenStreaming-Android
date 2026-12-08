@@ -10,7 +10,9 @@ SPDX-License-Identifier: MIT (the WFSS project license, file LICENSE).
 
 WFSS shares the screen of a device, T, with paired devices on the same
 local network, R, together with its audio; WFSS-control lets an R command
-the desktop of T, with a yes of the person on T for every grant. Both run
+the desktop of T, with a yes of the person on T for every grant unless
+that person chose, on T, control without confirmation for that pair
+(section 28.1). Both run
 on WFAS v3 (its specification, draft 8), which gives the pairing, the keys
 of a pair, the entry keys, the probes and the cryptographic primitives.
 This document specifies, byte by byte, everything WFSS adds:
@@ -425,16 +427,16 @@ portal restore token is never written.
 | 0 | 40 | device record of WFAS v3 (`wfas3_device_export`, `WFAS3_DEVICE_RECORD_LEN`), opaque |
 | 40 | 136 | settings (section 6.7) |
 | 176 | 1 | p: number of pairs, 0 to 64 |
-| 177 | p x 1210 | the pairs, each a WFAS v3 pair record of 420 bytes (`wfas3_pair_export`, `WFAS3_PAIR_RECORD_LEN`, opaque) followed by its WFSS pair record of 790 bytes (section 6.5) |
+| 177 | p x 1212 | the pairs, each a WFAS v3 pair record of 420 bytes (`wfas3_pair_export`, `WFAS3_PAIR_RECORD_LEN`, opaque) followed by its WFSS pair record of 792 bytes (section 6.5) |
 
-So n = 177 + 1210 p, at most 77,617 bytes. The pairs are in ascending order
+So n = 177 + 1212 p, at most 77,745 bytes. The pairs are in ascending order
 of the peer static public key, compared as 32-byte big-endian numbers, with
 no two equal: one canonical image for each state. After
 `wfas3_pair_import`, the peer static public key that
 `wfas3_ext_pair_info` gives for the pair MUST equal the first field of its
 WFSS record; otherwise the archive is not read.
 
-### 6.5 The WFSS pair record, 790 bytes
+### 6.5 The WFSS pair record, 792 bytes
 
 | Offset | Bytes | Field |
 | --- | --- | --- |
@@ -443,13 +445,22 @@ WFSS record; otherwise the archive is not read.
 | 64 | 362 | chain "this device opens": this device is R (section 11.1) |
 | 426 | 362 | chain "the peer opens": this device is T |
 | 788 | 1 | permission screen: 0 never, 1 ask every time, 2 always |
-| 789 | 1 | permission control: 0 never, 1 ask every time; a stored 2 is read as 1 |
+| 789 | 1 | permission control: 0 never, 1 ask every time, 2 without confirmation (section 28.1) |
+| 790 | 1 | limit of a grant (section 32.1): 0 30 minutes, 1 one hour, 2 four hours, 3 eight hours, 4 no limit |
+| 791 | 1 | bit 0: without confirmation also while this device is in use (section 28.1); other bits zero |
 
-- A pair paired by an application with WFSS starts with screen 1 and
-  control 1; a pair that WFSS finds in an archive written without WFSS
-  (migration, outside this format) starts with screen 0 and control 0.
-  Both chains start with cur = psk0 of their direction and every other
-  field zero.
+- **One state, one record.** With control 0, byte 790 is 0 and byte 791
+  is 0; with control 1, byte 791 is 0. Any other value of bytes 788 to
+  791, or a reserved bit set, makes the record invalid, and the archive is
+  not read (section 6.3). The levels of bytes 788 to 791 grow with what
+  they allow (for byte 791, bit 0 set allows more); section 6.6 uses that
+  order.
+- A pair paired by an application with WFSS starts with screen 1, control
+  1, limit 0 and byte 791 zero; a pair that WFSS finds in an archive
+  written without WFSS (migration, outside this format) starts with screen
+  0 and control 0. Nothing is ever taken from a pair that a new one
+  replaces (WFAS v3 13.5) or from one removed before. Both chains start
+  with cur = psk0 of their direction and every other field zero.
 - **Pair code.** With the local name the application shows the pair code:
   the first 4 bytes of SHA-256(`wfss1 pair code` || low || high), where low
   and high are the two static public keys of the pair in ascending order, as
@@ -478,7 +489,8 @@ WFSS record; otherwise the archive is not read.
   the disk.
 - **Advancing and restricting modifications.** A modification that
   advances (cur, cand, history, anchor, confirmation, the counter limit of R,
-  a new entry key, a raised permission) enters the state in RAM only with
+  a new entry key, a raised permission, the switch of control without
+  confirmation turned on) enters the state in RAM only with
   its successful write: if the write fails, nothing that depends on it is
   sent (no Resp, no first record, no ENTRY_KEY_ACK), and the connection
   closes silently, or the session with BYE 0 for a confirmation; a failed
@@ -486,7 +498,8 @@ WFSS record; otherwise the archive is not read.
   that depend on them, and no message of theirs is sent, nor the WFAS v3
   datagrams of the same output. A modification that restricts (chain
   blocked, pair suspect or removed, the maximum of the Hello counter raised,
-  a permission lowered) holds in RAM at once even if its write fails, goes
+  a permission lowered, the switch turned off) holds in RAM at once even if
+  its write fails, goes
   into the next write, and the alarm leaves anyway. In both cases the
   application says that the disk does not write.
 - **WFAS v3 stores** in a failed write stay pending and go into the next
@@ -503,13 +516,22 @@ WFSS record; otherwise the archive is not read.
   taken, nor a suspect pair that the archive does not have, and the answer
   to a write belongs to the pair it was asked for: it is "written" only if
   the slot still holds the peer key it held when it was asked.
+- **Permissions field by field.** Each of the four permissions of a pair
+  (bytes 788, 789, 790 and bit 0 of 791) is raised or lowered by itself,
+  so one change can lower one field at once and raise another only with
+  its write. A state taken field by field can hold a limit, or bit 0 of
+  byte 791, that the control in force does not use; it is then made
+  canonical by lowering those fields (the rule "one state, one record" of
+  section 6.5), in force and to write, which only restricts. The switch of
+  control without confirmation (section 6.7, bit 5) follows the same rules
+  as a permission.
 
 ### 6.7 Settings, 136 bytes
 
 | Offset | Bytes | Field |
 | --- | --- | --- |
 | 0 | 1 | maximum number of viewers: 1 to 16, default 4 |
-| 1 | 1 | flags: bit 0 multicast on (default 0); bit 1 DSCP marks on (default 1); bit 2 Super blocked among the combinations (default 0); bit 3 software encoder only (default 1); bit 4 sharing on (default 1); other bits zero |
+| 1 | 1 | flags: bit 0 multicast on (default 0); bit 1 DSCP marks on (default 1); bit 2 Super blocked among the combinations (default 0); bit 3 software encoder only (default 1); bit 4 sharing on (default 1); bit 5 control without confirmation allowed on this device (default 0, section 28.1); other bits zero |
 | 2 | 1 | v: number of VPN or tunnel interfaces enabled by hand, 0 to 8 |
 | 3 | 5 | reserved, all zero |
 | 8 | 128 | 8 interface names of 16 bytes each (`IFNAMSIZ`), NUL padded; the first v are used, each 1 to 15 bytes of printable ASCII other than '/' and ':', neither "." nor ".."; the others are all zero |
@@ -1092,7 +1114,9 @@ sessions in the two directions never raise it. It shows as:
   6. The details are in part 2.
 - **Hello counter beyond the maximum + 2^24** on T (part 2).
 
-Both sides show the alarm with its two possible causes.
+Both sides show the alarm with its two possible causes. With the alarm T
+also lowers the control permission of the pair from 2 to 1 (section
+28.1).
 
 ### 11.5 One state for the two protocols
 
@@ -2787,11 +2811,15 @@ the security of control is not in the filters of the commands (blocked
 combinations, allowed keys, buckets, the classes of TEXT are defence in
 depth); it is in the human model:
 
-1. a person present at every grant: no "always" for control; every grant
-   passes through a question on T with the full warning and through the
-   window of the system of the RemoteDesktop portal, which R cannot click
-   because before the grant it has no input channel;
-2. a limited duration: at most 30 minutes from the yes;
+1. a person present at every grant: no "always" for control unless the
+   person on T chose it for one pair (section 28.1); every other grant
+   passes through a question on T with the full warning, and every grant
+   through the window of the system of the RemoteDesktop portal where the
+   desktop has one, which R cannot click because before the grant it has
+   no input channel;
+2. a limited duration: at most the limit of the pair from the start of the
+   grant, 30 minutes unless the person on T chose another, and none at all
+   only if that person chose so (section 32.1);
 3. the settings of WFSS locked during control (section 32.3), so that R
    does not turn a grant into a permission; lowering stays possible;
 4. switches that R cannot cover in the instant: the screen lock, handled
@@ -2800,6 +2828,51 @@ depth); it is in the human model:
 The screen lock stops a grant, it does not revoke: a new grant needs a new
 yes and a new window of the system. "Stop and revoke" also lowers the
 control permission of the pair to 0.
+
+### 28.1 Control without confirmation
+
+The person on T can give up, for one pair, the question and its code
+(condition 8 of section 31.1). It takes two settings, both made on T,
+both off by default: the switch of the device (section 6.7, bit 5) and the
+control permission of the pair at 2 (section 6.5). The machine uses them
+as they are in force (section 6.6).
+
+- **When.** When a request of that pair reaches its turn in the queue of
+  the device (section 30.8) and conditions 1 to 7 and 10 hold, T skips the
+  question and its code if, at that instant, the switch is on, the pair is
+  at 2 and either bit 0 of its byte 791 is set or the device is not in
+  use. Otherwise the request is asked as with the permission at 1. Where
+  the desktop has the window of the system (section 32.4) it still
+  appears, with its 30 s from the turn of the request: control without
+  confirmation removes the question and its code, never that window.
+- **In use.** The device is in use while its last physical input
+  (keyboard, pointer, touch) is younger than `CONTROL_IN_USE_MS`, not
+  counting the input that WFSS itself injected. A device that cannot tell
+  counts as in use. In use or not decides only at the turn of a request,
+  never for a grant in course.
+- **What holds.** Everything else of part 5 holds as after a yes:
+  conditions 1 to 7, 9 and 10; the pause after a no (section 31.4), which
+  answers 2 at once during the pause; one question at a time; the epoch;
+  every end of section 32.1, the lock included; "Stop and revoke"; the
+  indicator; the protected settings (section 32.3). A window of the system
+  refused, or not accepted in 30 s, is a no as after a yes. Guests never.
+- **Lowering.** The pair lowered below 2, or the switch turned off, ends
+  at once with 7 the request and the grant that had no confirmation, of
+  that pair or of every pair; a grant that had a yes is not touched by
+  either. At an alarm of a chain of the pair (section 11.4), an outcome 5,
+  a BYE 6 or the pair marked suspect, T lowers its control permission from
+  2 to 1 (a restriction, section 6.6) and tells the person.
+- **A local choice.** Nothing of it travels: no frame, no field and no
+  value of the wire changes, R sends and receives what it always does, and
+  R learns it only as a CONTROL_STATE 1 that follows its request sooner
+  than a person would answer, inside records of fixed size and rate. No
+  peer sets it. The switch and the permission are raised only by a gesture
+  of the person on T, on screens that show the texts of section 40.3,
+  never during a grant (section 32.3), never by a migration, an import or
+  a pairing.
+- **What it removes.** Point 1 of the human model, for that pair: whoever
+  holds R, or a copy of the keys of its pair, controls T with nobody
+  present (section 39, row "Control without confirmation").
 
 ## 29. Frames of the grant
 
@@ -2822,10 +2895,10 @@ A state above 9 is a value outside its limits (section 19.1): BYE 4.
 | 1 | granted |
 | 2 | refused |
 | 3 | revoked with the switch or with "Stop and revoke" |
-| 4 | expired (10 minutes without commands, or 30 minutes from the yes) |
+| 4 | expired (10 minutes without commands, or the limit of the pair from the start of the grant) |
 | 5 | screen locked (or the system about to sleep) |
 | 6 | suspended (silence, old echo, or a change of geometry) |
-| 7 | permission lowered |
+| 7 | permission lowered (also, for a grant without confirmation, its pair below 2 or the switch off) |
 | 8 | another viewer controls, or has a request pending |
 | 9 | conditions gone |
 
@@ -2981,6 +3054,12 @@ wait:
   application of another kind with no answer in 30 s counts as a no for
   that kind (the library times every question shown, of
   any kind, and refuses as busy one asked during a grant).
+- A request without confirmation (section 28.1) waits in the same queue
+  and in the same order. At its turn nothing is shown: its window of the
+  system, or on a desktop without one its grant, holds the place of the
+  question until it ends, and the next question waits for it. If the
+  conditions of a grant are gone at its turn, it is answered 9, as a yes
+  that finds them gone.
 - If several causes of an end hold at the same instant, also during a
   suspension, T sends the first of: 7 (permission lowered), 3 (switch), 5
   (lock), 9 (conditions), 4 (expiry), 0 (release). A lock during a
@@ -3004,10 +3083,11 @@ All of these, otherwise the answer is 2 (or 8, or 9 for condition 10):
 5. the screen is not locked;
 6. no other viewer has control, and no other viewer has a request pending;
 7. the pair is not in the pause after a no (section 31.4);
-8. the person on T said yes, with the code of the request (section 31.2);
+8. the person on T said yes, with the code of the request (section 31.2),
+   or the request reached its turn without confirmation (section 28.1);
 9. the person accepted the window of the system for the RemoteDesktop
    session of the portal (always with `persist_mode` 0) within 30 s of the
-   yes. T creates the RemoteDesktop session only after the yes. If the
+   yes, or of the turn of a request without confirmation. T creates the RemoteDesktop session only after the yes. If the
    window is not accepted in 30 s, T closes the **session** of the portal
    with `Session.Close`, and answers 2, which counts as an expiry
    of the question, with the pause of 60 s. The same `Session.Close`
@@ -3032,7 +3112,9 @@ geometry known) is answered 2 at once, as one that fails condition 3.
 
 ### 31.2 The code of the request
 
-While its request is pending, R shows in its frame, outside the rectangle
+A request without confirmation (section 28.1) has no question and no code
+on T; R, which cannot tell, shows its code anyway while it waits. While
+its request is pending, R shows in its frame, outside the rectangle
 of the video, a code of 3 digits; the question on T has a field for those 3
 digits, and Yes works only with the right code, and only 1 s after the
 question appears; Enter in the field does not answer, and three wrong codes
@@ -3080,7 +3162,8 @@ streams of that session only translate the coordinates.
 
 ### 31.4 The pause after a no
 
-After a no, an expiry of the question or of the window, three wrong codes
+The pause holds for every pair, without confirmation included: a request
+in the pause is answered 2 at once. After a no, an expiry of the question or of the window, three wrong codes
 or a withdrawal (a CONTROL_RELEASE, or the end of the session, while the
 request is pending), a request of control from that pair has an automatic
 no for 60 s; after 3 noes of control in 10 minutes, counted per pair
@@ -3100,17 +3183,26 @@ clock (section 2).
 ### 32.1 Ends
 
 Until the end of the session, CONTROL_RELEASE (0), the switch or "Stop and
-revoke" (3), 10 minutes without commands or 30 minutes from the yes of the
-person (4), the screen lock or a suspension of the system (5), the
-permission lowered (7), conditions gone (9). Silence, old echo and a change
-of geometry (6) suspend without ending; the time of a suspension counts in
-the 30 minutes. At every end or suspension T releases every key and button;
+revoke" (3), 10 minutes without commands or the limit of the pair from the
+start of the grant (4), the screen lock or a suspension of the system (5),
+the permission lowered, or for a grant without confirmation its pair below
+2 or the switch off (7), conditions gone (9). Silence, old echo and a
+change of geometry (6) suspend without ending; the time of a suspension
+counts in the limit. At every end or suspension T releases every key and button;
 at every end T also closes the RemoteDesktop session of the portal. After
 an end a new request is needed: question and window. A command counts for
 the 10 minutes when T takes it under the rules of the epoch, that is
 every frame `01` to `06` that pays its tokens, with an effect or not; the 10 minutes keep counting during a suspension. The 10 minutes are hygiene, not a boundary: an R that
-wants to stay sends a command every 10 minutes, and the 30 minutes do not
+wants to stay sends a command every 10 minutes, and the limit does not
 restart with the commands.
+
+- **The limit of the pair** is byte 790 of its record (section 6.5): 30
+  minutes (`CONTROL_MAX_MS`, the default), one hour
+  (`CONTROL_LIMIT_1_MS`), four hours (`CONTROL_LIMIT_2_MS`), eight hours
+  (`CONTROL_LIMIT_3_MS`), or none at all. The limit in force counts: a
+  shorter one holds at once, and ends with 4 a grant already longer; a
+  longer one cannot be set during a grant (section 32.3). Without a limit
+  every other end of this section still holds.
 
 ### 32.2 Switches and indicator on Wayland
 
@@ -3130,18 +3222,21 @@ restart with the commands.
   shortcut, the action of the power key, the automatic lock and the global
   shortcut of "Stop and revoke"; if they change during the grant, the grant
   ends with 9 and the app says so.
-- **Detector at the end of the grant:** at the yes T takes a
-  snapshot of the permissions of WFSS and of the list of the pairs; at the
-  end it compares both the values in memory and the archive on disk with
-  it, and tells the person every value of WFSS raised during the grant and
-  every new pair; the values of WFAS v3 only if the library lets them be
+- **Detector at the end of the grant:** at the start of the grant T takes
+  a snapshot of the permissions of WFSS (bytes 788 to 791 of every pair),
+  of the switch of control without confirmation and of the list of the
+  pairs; at the end it compares both the values in memory and the archive
+  on disk with it, and tells the person every value of WFSS raised during
+  the grant and every new pair; the values of WFAS v3 only if the library lets them be
   read.
 - **No control with the screen locked**, by choice.
 
 ### 32.3 Protected settings during control
 
-While a grant is active, the screens of WFSS for permissions, pairs,
-windows of pairing, guests and blocked combinations, the settings of WFAS
+While a grant is active, the screens of WFSS for permissions (the limit of
+a grant and the use while in use included), pairs, the switch of control
+without confirmation, windows of pairing, guests and blocked combinations,
+the settings of WFAS
 v3 of the pairs that raise a permission or add a pair (the permissions of
 reception and microphone), and the button that removes the pause of the
 requests (section 31.4) do not open, and those already open close when the
@@ -4216,6 +4311,11 @@ only one promised. The laboratory also proves, on each supported desktop,
 that with a window of pairing or a question of approval of WFAS v3 open no
 viewer receives a new frame (section 24.4).
 
+On these desktops the window of the system appears at every grant (section
+32.4), so control without confirmation (section 28.1) still needs a person
+on T for that window: it removes only the question and its code, and an
+application may leave the switch out of its settings, saying why.
+
 ### 38.2 The table
 
 No desktop has been proved yet: the laboratory tests are a condition of
@@ -4282,13 +4382,14 @@ close this leak, and no one solves it well.
 | Blocking the traffic | whoever is in the middle: prevents every session, by dropping or closing | no protocol prevents it | it provokes neither the alarm nor a new pairing: losses, crashes and dropped Resps do not trigger it, nor do copies of Hellos, closes at the challenge and Inits held back by whoever lacks the keys, nor connections reset after every Init with a slow archive on T |
 | Limits of the alarm | whoever copied the keys of one side (R or T): uses them in sessions that the other side never confirms (no first record of the copy reached the other) without leaving a trace, unless it keeps the chain busy while the true R tries to enter (two outcomes 6 without a session between, and the alarm). An outcome 6 after an attempt whose outcome R did not see does not count, so whoever, besides the copy, evicts with a flood every second attempt of the true R right after its Init keeps the copy hidden while it floods. With a slow archive on T the read-only handshakes of the true R alone do not count on T, and a copy that keeps the chain busy makes only R raise the alarm, which tells T with BYE 6; slow means a write of the chain over 0.15 s or a handshake over 0.8 s on T, and the writes of others and the stores of WFAS v3 that the handshake waits for do not make it slow, but whoever has the keys can really slow a weak disk by keeping the writer busy. Whoever, besides the copy, makes read-only handshakes from several addresses so as to close the wait for that BYE 6, at most three per chain, makes T raise the alarm with the fourth. Whoever rolls back an archive by a single session, the last, that the other side had not confirmed: no alarm, if nothing is lost afterwards and neither side stops; beyond sessions never confirmed, otherwise, the alarm of the rollback may come | that rollback cannot be told from a crash before the write, which the chain heals; zero is always accepted, for new pairs | after a complete session with the keys elsewhere, the first handshake of the other device fails with the alarm before it writes the chain, whatever sessions were interrupted in between; a chain kept busy brings the true R to steps 5 to 7 read-only, and the alarm reaches both sides |
 | Archive and keystore | whoever acts as the user of T, that is a local process of the same user, or R during a grant: asks the keystore of the session for the key of the archive and reads the keys and chains of every pair, those of WFAS v3 included | on the desktop the keystore of the session does not tell the processes of the user apart | no defence against whoever acts as the user; the alarm of the chain detects the use of copied keys (row above), not the copying |
-| Stolen pair keys | whoever copied the record of one side: passes the entry of WFSS for that pair (mac1 and tag), answers its probes and can provoke Refuses and alarms, until the pair is replaced; completes sessions only with the psk of the moment; if the session of the true R ends while its screen question is shown, it can take the yes of the person with the next session, if it finishes the handshake before R, but only with the flows that the question showed | K_fix does not change for the whole life of the pair, in WFSS as in WFAS v3 (16.3) | the chain: the psks move on with ML-KEM, and the copy is discovered at the first handshake between the true devices after a confirmed session of the copy; replacement with `replaces` (WFAS v3 13.5) |
+| Stolen pair keys | whoever copied the record of one side: passes the entry of WFSS for that pair (mac1 and tag), answers its probes and can provoke Refuses and alarms, until the pair is replaced; completes sessions only with the psk of the moment; with the record of R of a pair without confirmation on T (section 28.1), controls T without anybody's yes in those sessions; if the session of the true R ends while its screen question is shown, it can take the yes of the person with the next session, if it finishes the handshake before R, but only with the flows that the question showed | K_fix does not change for the whole life of the pair, in WFSS as in WFAS v3 (16.3) | the chain: the psks move on with ML-KEM, and the copy is discovered at the first handshake between the true devices after a confirmed session of the copy; replacement with `replaces` (WFAS v3 13.5) |
 | Stolen keys and a quantum computer (KCI) | whoever copied the record of A and can break X25519: completes a WFSS session presenting itself to A as B | the KK pattern allows it to whoever has the key of one side, and the psk is symmetric (WFAS v3 16.5) | it already needs the theft of the keys of A, which alone lets it present itself to B as A; the chain discovers it as every copy |
 | Label and a quantum computer | whoever photographed the label of a device without a screen, can break X25519 and is on the network during two windows: gets in the middle of a later pairing | the label and its pairing key are permanent (WFAS v3 16.6) | for WFSS T always has a screen, so it pairs with the one-time code or the PIN; the case concerns the audio devices without a screen |
-| "Always" (screen only) | whoever holds a compromised R: watches without questions | it is the function itself: a delegation of trust to the peer device | default "ask", 0 for the pairs born before WFSS, an explicit gesture on an honest R; the indicator of the app for every session, that of the system only on the supported desktops (section 38). For control "always" does not exist. Removing the viewer starts the pause of 60 s even with "always", and at the second in 10 minutes the app proposes to lower the permission |
-| Grant of control | a hostile R: everything the user of T can do, for the duration of the grant; and what it does can remain after the end: keys and chains of every pair (row "Archive and keystore"), files, settings, programs started at login; and, when the person on T also watches the screen of R, a compromised R can show the code of the request in its video, or say it in its audio, before it sends the request: while the question is open T covers that view and mutes its audio, but a code shown before stays readable | it is what remote control is | the human model (section 28): a question and a window of the system at every grant, both with 30 s to answer, the question with the code that R shows and at most 3 in 10 minutes per pair, at most 30 minutes of grant; the lock and "Stop and revoke" stop the control in progress, they do not undo its effects; the filters are only defence in depth; the detectors make only the simple cases noisy |
+| "Always" (screen only) | whoever holds a compromised R: watches without questions | it is the function itself: a delegation of trust to the peer device | default "ask", 0 for the pairs born before WFSS, an explicit gesture on an honest R; the indicator of the app for every session, that of the system only on the supported desktops (section 38). For control, what comes nearest is control without confirmation (section 28.1), with its own row. Removing the viewer starts the pause of 60 s even with "always", and at the second in 10 minutes the app proposes to lower the permission |
+| Grant of control | a hostile R: everything the user of T can do, for the duration of the grant; and what it does can remain after the end: keys and chains of every pair (row "Archive and keystore"), files, settings, programs started at login; and, when the person on T also watches the screen of R, a compromised R can show the code of the request in its video, or say it in its audio, before it sends the request: while the question is open T covers that view and mutes its audio, but a code shown before stays readable | it is what remote control is | the human model (section 28): a question and a window of the system at every grant, both with 30 s to answer, the question with the code that R shows and at most 3 in 10 minutes per pair, at most the limit of the pair (30 minutes unless the person on T chose another or none); without confirmation, the row below; the lock and "Stop and revoke" stop the control in progress, they do not undo its effects; the filters are only defence in depth; the detectors make only the simple cases noisy |
 | Switches | a hostile R during the grant: changes the lock shortcut, the action of the power key or the automatic lock, or stops the program that locks | they are settings of the user, and R acts as the user | in the instant R can neither cover them nor intercept them; the detector of the lock settings ends the grant if they change, where the desktop lets them be read |
-| Expiry of 10 minutes | an R that sends a command at intervals shorter than 10 minutes: keeps control up to the maximum duration of 30 minutes | the expiry is hygiene against whoever forgets | the maximum duration; the person on T, if present; the lock stops the control in progress |
+| Expiry of 10 minutes | an R that sends a command at intervals shorter than 10 minutes: keeps control up to the limit of its pair (30 minutes by default; none at all if the person on T chose so) | the expiry is hygiene against whoever forgets | the limit of the pair; the person on T, if present; the lock stops the control in progress |
+| Control without confirmation | whoever holds R, or a copy of the keys of its pair (row "Stolen pair keys"), for a pair at 2 on a T with the switch on: everything the user of T can do, as in the row "Grant of control", without anybody on T saying yes and, with bit 0 of byte 791, even while somebody uses T; with a copy of the keys, until the chain discovers it (section 11.6), and then T lowers the pair to 1; for as long as the limit of the pair, again and again; R and its keys become as sensitive as T itself | it is the function itself: the person on T delegates to that device the consent of every grant | off by default and in two places (the switch of the device and the pair), raised only by a gesture on T with the texts of section 40.3, never during a grant and never by a peer; by default only while T is not in use; the conditions of section 31.1 but 8, the window of the system where the desktop has one, the pause after a no, the limit of the pair, the lock, "Stop and revoke" and the indicator of the app hold as for every grant; a lowering, or the switch off, ends at once what had no confirmation; the alarm of the chain lowers the pair to 1 |
 | Latency during control | no one exploits it: it is a limit for an honest R. Beyond 150 ms of round trip of the control channel control is not granted, and with an echo older than 500 ms (a round trip beyond about 390 ms) it is suspended | the commands of an honest R must not reach a screen that R no longer sees | the echo measures the true latency of the control, constant or variable, with any clock; for the video, which goes another way, R pauses the commands when it falls behind; a change of geometry always goes through 6 and a new epoch |
 | Entry under a flood | whoever sends Hellos from more TCP sources than the TCP part of the ceiling of the mac1 serves in one second: half the ceiling for an R with the current entry key, half the ceiling divided by 1 + k for one with an old or guest key (k old or guest keys in use), the whole ceiling when no datagram of WFAS v3 asks for the UDP part. On an IPv4 LAN the TCP sources are at most the addresses that answer on the link, 253 in a /24 and 8,190 in a /19, so it can be done only on an IPv4 LAN larger than a /19 or on IPv6 (counting the addresses of every prefix that T has on the link; a peer in 169.254/16 enters only towards a local 169.254 address), where a device has as many addresses as it wants. Whoever sends datagrams of WFAS v3 with mac1, which cost nothing because on UDP the source address is forged: from any number of false addresses takes at most the UDP part, half the ceiling, and takes nothing from the Hellos, but takes from WFAS v3 the answers to the probes of an honest peer, which then tries the last address of T, and the new pairings, whose PairBeacon is in the same part. Whoever has the entry key or recorded Hellos: consumes the ceiling of the slow search, which an R needs only after more than 256 lost attempts or in the lane; the connection of an R in the lane can be evicted up to the tag of the Init, so a flood can close it before. After a copy has pushed the maximum forward the true R goes through the slow search, and whoever floods it from many addresses, even with recorded Hellos only, keeps it away from the alarm while it floods. Paired devices that renew new Hellos without ever an Init (8, or 4 in the same /64) keep the openings full at most 500 ms at a time, then for 2 s their Hellos can be evicted (pause of the opening), and an honest R enters at least 4 times out of 5. An R with a round trip beyond about 490 ms can be evicted before its Init. Under a load that makes the outcome of the checks arrive more than 10 ms after the Hello, the Challenge leaves late, and the time says something again. On a device with one core the scheduler can make the thread of the entry wait a little while a check runs. On UDP the source address is forged, so whoever is in the LAN can consume the UDP part of the mac1, even that of an address of others, with datagrams of WFAS v3, as already the part of the tags in WFAS v3 (7.2), without being in the middle: whoever can do that can also get in the middle and block (row "Blocking the traffic"), and the Hellos of WFSS, on TCP, are in the other part and do not suffer it | every Hello costs at least one HMAC to learn whether it comes from a paired device; an old Hello and a repeated one are the same until the Init | an honest R with the current entry key costs two HMACs from any address; whoever floods holds no place that an R with a new Hello cannot take; the descriptors of the places of the entry really exist, and with the places full the arrival of a connection frees the place that arrived first; the instants come from the kernel and the checks run outside the thread of the entry, so no visible moment tells which check failed or how long it took, not even through another connection; the UDP sources, which cost nothing, are in a part of their own of the ceiling of the mac1, and a flood from false addresses does not dilute the Hellos |
 | Theft of the Hello in a race | whoever hears the Hello of R in the air and makes it reach T before the original, from two different sources and together with a flood: the twin of R is then the second, evictable, and the flood can close it before the Init; R tries again | the Hello is not bound to the connection, so as not to shut out an R behind a NAT inside the LAN | the original of R beaten in the race is a twin: it receives its challenge, and the chain goes to the first valid Init, that is to R |
@@ -4344,7 +4445,9 @@ nothing left out, no softer verb; a translation that cannot keep a sentence
 whole keeps its meaning in more sentences, never in fewer. `<name>` is the
 name given to the pair on the side that shows the text, `<digits>` the
 three digits of the code of the request (section 31.2), `<address>` the
-source address of a guest, `<declared name>` the name a guest declared.
+source address of a guest, `<declared name>` the name a guest declared,
+`<limit>` the limit of the pair in words ("30 minutes", "one hour", "four
+hours", "eight hours"; section 32.1).
 
 ### 40.3 The texts
 
@@ -4354,6 +4457,11 @@ source address of a guest, `<declared name>` the name a guest declared.
 | T, the screen question of a pair | "<name> (code of the pair <pair code>) wants to watch this screen" and, with the audio, "...and hear the audio of this computer"; buttons No and Yes |
 | T, the question of approval of a guest (the question of WFAS v3 13.4) | "<declared name>, declared, not verified, from <address> will be able to watch this screen for one session"; with the audio "<declared name>, declared, not verified, from <address> will be able to watch this screen and hear the audio of this computer for one session" |
 | T, the control question (condition 8 of section 31.1) | "For the duration of the control, <name> can do everything you can do on this computer, and what it does can remain even after you have stopped it (files, keys, settings). To stop it, lock the screen or press Stop and revoke."; with the field of the code and "type the code only if you asked for this control yourself, or someone you know did" |
+| T, the screen that turns on the switch of control without confirmation (section 28.1) | "The paired devices you choose will be able to control this computer without asking you: nobody needs to be here. Whoever has one of those devices, or a copy of its keys, can do everything you can do on this computer, also while you are away, and what it does can remain even after you have stopped it (files, keys, settings). You will always see the indicator of the app; Stop and revoke stops it." |
+| T, the screen that sets the control permission of a pair to without confirmation | "<name> will be able to control this computer without asking you, for at most <limit> each time, as long as that device and its keys are in the right hands. Whoever uses it can do everything you can do on this computer, and what it does can remain even after you have stopped it (files, keys, settings). You will always see the indicator of the app; Stop and revoke stops it and sets the permission to never."; without a limit "...without asking you, with no limit of time, as long as..."; and, when bit 0 of byte 791 is set, "...even while someone is using this computer." |
+| T, the screen that sets the limit of a grant above 30 minutes, or none | "Once you or the device you allow have said yes, <name> will be able to control this computer for <limit> before it has to ask again." (without a limit: "...with no limit of time; it stops when the device leaves, after 10 minutes without commands, at the lock of the screen or with Stop and revoke.") |
+| T, the indicator during a grant without confirmation | "<name> controls this computer without confirmation" |
+| T, the permission lowered by an alarm (section 28.1) | "the keys of <name> may have been copied: its control without confirmation is off" |
 | T, the control question while T watches the screen of R | "you are watching the screen of <name>: the code appears there too; type it only if you asked for control yourself, or someone you know did" |
 | T, over the view of the screen of R while the control question is open | "hidden while you answer the request of <name>" |
 | R, in its frame, while its request of control waits | "code for the control: <digits>" |
@@ -4373,7 +4481,7 @@ source address of a guest, `<declared name>` the name a guest declared.
 ### 41.1 The file
 
 The vectors are the file `WFSS_VECTORS.txt`, published with this document.
-SHA-256 of `WFSS_VECTORS.txt`: `956a2f5a889f3bd2700285a0d6fc76eb4dd723d812fb92a89c2268c95a988236`
+SHA-256 of `WFSS_VECTORS.txt`: `b316f65f87d13050ddf28bf8b4e2fb94a293ba3d060fe0586fe37e5726149918`
 
 **Format.** ASCII. Lines `name = value` inside sections `[name]`; a line
 starting with `#` is a comment. A value is lower-case hex (the bytes in
@@ -4409,7 +4517,7 @@ KDF3, and the file gives the derived values too.
 | `rekey` | rekey number 1 of that session: the draws, the prologue, the two messages, the five new keys | 22 |
 | `unicast` | a VIDEO (D = 576), an AUDIO (A = 376) from T and a REPORT from R, in clear and sealed | 23 to 25 |
 | `group` | the GROUP of the record above, its two keys, and a datagram of the group (Dg = 576) with the draws of the 15 free slots | 27 |
-| `archive` | the WFSS record of the pair, the settings, an image, the archive file of that image, the name of a temporary file | 6.3 to 6.7 |
+| `archive` | the WFSS record of the pair, the settings, an image, the archive file of that image, the name of a temporary file; the same record without confirmation and the settings with its switch | 6.3 to 6.7 |
 
 ### 41.3 Conformance
 
@@ -4499,11 +4607,11 @@ es, ss`; WFSS uses the table, with `psk` first (`psk0`) (section 9.1).
 | Refuse | 32 |
 | Prologue of a rekey | 14 |
 | Chain record | 362 |
-| WFSS pair record | 790 |
+| WFSS pair record | 792 |
 | WFAS v3 pair record | 420 |
 | WFAS v3 device record | 40 |
 | Settings | 136 |
-| Image | 177 + 1210 p, p pairs (at most 77,617) |
+| Image | 177 + 1212 p, p pairs (at most 77,745) |
 | File `archive` | 68 + image |
 | File `archive.key` (Android) | 68 |
 
@@ -4696,7 +4804,11 @@ milliseconds.
 | `CONTROL_NOS_PAUSE_MS` | 600000 | the automatic no after the third | 31.4 |
 | `CONTROL_NOS_HOUR` | 6 | at this no in one hour, the proposal to lower the permission | 31.4 |
 | `CONTROL_IDLE_MS` | 600000 | a grant without commands for this long: 4 | 32.1 |
-| `CONTROL_MAX_MS` | 1800000 | a grant ends this long after the yes: 4 | 32.1 |
+| `CONTROL_MAX_MS` | 1800000 | a grant ends this long after its start: 4, with the limit of the pair at its default (byte 790 at 0) | 32.1 |
+| `CONTROL_LIMIT_1_MS` | 3600000 | the limit of byte 790 at 1 | 32.1 |
+| `CONTROL_LIMIT_2_MS` | 14400000 | the limit of byte 790 at 2 | 32.1 |
+| `CONTROL_LIMIT_3_MS` | 28800000 | the limit of byte 790 at 3; at 4 there is none | 32.1 |
+| `CONTROL_IN_USE_MS` | 300000 | the device is in use while its last physical input is younger than this | 28.1 |
 | `MOUSE_REL_MAX` | 4096 | the largest step of MOUSE_REL, either sign | 33.1 |
 | `SCROLL_MAX` | 1920 | the largest SCROLL, either sign | 33.1 |
 | `BUTTON_MAX` | 5 | the highest button | 33.1 |

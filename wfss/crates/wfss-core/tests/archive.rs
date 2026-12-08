@@ -25,7 +25,7 @@ use wfss_core::keys::{PairInfo, psk0};
 use wfss_wire::WireError;
 use wfss_wire::chain::ChainRecord;
 use wfss_wire::store::{
-    ARCHIVE_HEADER_LEN, Control, DEVICE_RECORD_LEN, PairRecord, Screen, Settings, image_len,
+    ARCHIVE_HEADER_LEN, Control, DEVICE_RECORD_LEN, Limit, PairRecord, Screen, Settings, image_len,
     write_image,
 };
 
@@ -45,6 +45,8 @@ fn image(n: u8) -> Vec<u8> {
                     answers: ChainRecord::new(&[0x50 + i; 32]).unwrap(),
                     screen: Screen::Ask,
                     control: Control::Never,
+                    limit: Limit::Minutes30,
+                    while_used: false,
                 },
             )
         })
@@ -119,7 +121,7 @@ fn a_reader_checks_in_the_order_of_section_6_3() {
     long.push(0);
     assert!(matches!(open(&[0; 32], &long), Err(Error::Format(_))));
     assert!(matches!(open(&K, &file[..10]), Err(Error::Format(_))));
-    // A length that no image has (n not 177 + 1210 p).
+    // A length that no image has (n not 177 + 1212 p).
     let odd = seal_raw(&K, &SALT, &[0u8; 200]);
     assert!(matches!(open(&[0; 32], &odd), Err(Error::Format(_))));
     // 2. Magic, version, reserved bytes, before the tag: with the wrong key.
@@ -141,11 +143,11 @@ fn a_reader_checks_in_the_order_of_section_6_3() {
     // 4. The image last: a sealed image that a reader refuses (pairs not
     // in ascending order), with a good tag.
     let mut bad = image(2);
-    let (a, b) = (177, 177 + 1210);
+    let (a, b) = (177, 177 + 1212);
     let first = bad[a..b].to_vec();
     let second = bad[b..].to_vec();
-    bad[a..a + 1210].copy_from_slice(&second);
-    bad[a + 1210..].copy_from_slice(&first);
+    bad[a..a + 1212].copy_from_slice(&second);
+    bad[a + 1212..].copy_from_slice(&first);
     let f = seal_raw(&K, &SALT, &bad);
     assert_eq!(open(&K, &f).err(), Some(Error::Format(WireError::Order)));
     // The same image with a wrong tag fails on the tag first.

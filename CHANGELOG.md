@@ -7,6 +7,22 @@ All notable changes to WiFi Screen Streaming (Android).
 The first public release. Version numbers are plain numbers from now on
 (MAJOR.MINOR.PATCH, versionName); the tag is v<version>.
 
+### Control without confirmation, and the limit of a grant
+
+- The WFSS bundle is the publication of 7 December 2026: section 28.1,
+  control without confirmation (a computer can let a paired device control
+  it without a question, off by default, chosen there), and the longest a
+  grant lasts chosen per pair (section 32.1). The pair record of the archive
+  is 792 bytes; archives written by earlier development builds are not read
+  (the app says so and erases nothing): erase them in Settings > Privacy and
+  pair again. As T this app still grants no control.
+- Settings > Receiving: "Ask for control by itself", when the picture opens
+  and again when a grant expires; never after a no, Stop and revoke or a
+  permission lowered. With a computer that lets this device in without
+  confirmation, you control it at once.
+- The texts about control say that a grant lasts 30 minutes or the limit
+  chosen on the controlled computer, and that it may need no question there.
+
 ### Licences and releases, built and checked
 
 - `app/src/main/assets/licenses/` gains Kotlin's licence and its NOTICE

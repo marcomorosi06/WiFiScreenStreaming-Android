@@ -453,6 +453,7 @@ impl Host {
                     }
                 }
                 outbound::Action::Alarm => {
+                    self.t_unattended_alarm(pair);
                     self.emit(Wr::new(ev::ALARM).u32(pair).u8(1));
                     self.defer_or_run(Box::new(move |h| {
                         let _ = h.lib(|d, o| d.ext_suspect(pair, o));

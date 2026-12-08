@@ -20,8 +20,8 @@ use wfss_wire::hs::{
     REFUSE_LEN, RESP_LEN, Refuse, Resp, RespPayload, Session, message_len, message_type, prologue,
 };
 use wfss_wire::store::{
-    ARCHIVE_HEADER_LEN, ArchiveHeader, Control, IMAGE_HEAD_LEN, Image, KeyFile, PAIR_LEN,
-    PairRecord, Screen, Settings, WFAS_PAIR_LEN, image_len, write_image,
+    ARCHIVE_HEADER_LEN, ArchiveHeader, Control, IMAGE_HEAD_LEN, Image, KeyFile, Limit, PAIR_LEN,
+    PairRecord, Permissions, Screen, Settings, WFAS_PAIR_LEN, image_len, write_image,
 };
 
 #[test]
@@ -33,10 +33,10 @@ fn sizes_of_part_1() {
     assert_eq!(wfss_wire::hs::CHALLENGE_LEN, 36);
     assert_eq!(wfss_wire::hs::PROLOGUE_LEN, 69);
     assert_eq!(CHAIN_LEN, 362);
-    assert_eq!(PAIR_LEN, 790);
+    assert_eq!(PAIR_LEN, 792);
     assert_eq!(wfss_wire::store::SETTINGS_LEN, 136);
     assert_eq!(image_len(0), Some(177));
-    assert_eq!(image_len(64), Some(77_617));
+    assert_eq!(image_len(64), Some(77_745));
     assert_eq!(image_len(65), None);
     assert_eq!(IMAGE_HEAD_LEN, 177);
     assert_eq!(ARCHIVE_HEADER_LEN + 16, 68);
@@ -432,6 +432,8 @@ fn pair(peer: u8) -> PairRecord {
         answers: chain(peer.wrapping_add(50)),
         screen: Screen::Ask,
         control: Control::Ask,
+        limit: Limit::Minutes30,
+        while_used: false,
     }
 }
 
@@ -442,13 +444,61 @@ fn pair_record() {
     assert_eq!(&b[0..32], &[10; 32]);
     assert_eq!(&b[64..96], &[10; 32]);
     assert_eq!(&b[426..458], &[60; 32]);
-    assert_eq!((b[788], b[789]), (1, 1));
+    assert_eq!((b[788], b[789], b[790], b[791]), (1, 1, 0, 0));
     assert_eq!(*PairRecord::parse(&b).unwrap().to_bytes(), b);
     let mut x = b;
-    x[789] = 2; // a stored 2 is read as 1
-    assert_eq!(PairRecord::parse(&x).unwrap().control, Control::Ask);
+    x[789] = 2; // without confirmation
+    assert_eq!(PairRecord::parse(&x).unwrap().control, Control::Unattended);
     x[789] = 3;
     assert!(PairRecord::parse(&x).is_err());
+    // Byte 790: the limit, 0 to 4; byte 791: bit 0 only.
+    for (control, limit, flags, ok) in [
+        (0u8, 0u8, 0u8, true),
+        (0, 1, 0, false), // never: 30 minutes only
+        (0, 0, 1, false), // never: bit 0 zero
+        (1, 4, 0, true),
+        (1, 3, 1, false), // ask: bit 0 zero
+        (1, 5, 0, false), // no limit 5
+        (2, 4, 1, true),
+        (2, 0, 0, true),
+        (2, 2, 2, false), // a reserved bit
+        (2, 2, 0x80, false),
+    ] {
+        let mut x = b;
+        x[789] = control;
+        x[790] = limit;
+        x[791] = flags;
+        let r = PairRecord::parse(&x);
+        assert_eq!(r.is_ok(), ok, "{control} {limit} {flags}");
+        if let Ok(r) = r {
+            assert_eq!(*r.to_bytes(), x);
+            assert!(r.permissions().canonical());
+        }
+    }
+    let mut q = pair(3);
+    let ask_used = Permissions {
+        while_used: true,
+        ..Permissions::PAIRED
+    };
+    assert!(q.set_permissions(&ask_used).is_err());
+    assert_eq!(q.permissions(), Permissions::PAIRED);
+    let free = Permissions {
+        screen: Screen::Always,
+        control: Control::Unattended,
+        limit: Limit::Unlimited,
+        while_used: true,
+    };
+    q.set_permissions(&free).unwrap();
+    assert_eq!(
+        PairRecord::parse(&q.to_bytes()).unwrap().permissions(),
+        free
+    );
+    for v in 0..=255u8 {
+        assert_eq!(
+            Limit::from_level(v).map(Limit::level),
+            (v <= 4).then_some(v)
+        );
+    }
     let mut x = b;
     x[788] = 3;
     assert!(PairRecord::parse(&x).is_err());
@@ -475,6 +525,14 @@ fn settings() {
     assert_eq!(b[0], 4);
     assert_eq!(b[1], 0b11010);
     assert_eq!(Settings::parse(&b).unwrap(), d);
+    assert!(!d.unattended);
+    let u = Settings {
+        unattended: true,
+        ..d.clone()
+    };
+    let ub = u.to_bytes();
+    assert_eq!(ub[1], 0b11_1010);
+    assert_eq!(Settings::parse(&ub).unwrap(), u);
     let mut s = d.clone();
     s.interface_count = 2;
     s.interfaces[0][..4].copy_from_slice(b"wg0\0");
@@ -488,7 +546,8 @@ fn settings() {
     };
     bad(&|x| x[0] = 0);
     bad(&|x| x[0] = 17);
-    bad(&|x| x[1] = 0x20);
+    bad(&|x| x[1] = 0x40);
+    bad(&|x| x[1] = 0x80);
     bad(&|x| x[2] = 9);
     bad(&|x| x[3] = 1);
     bad(&|x| x[2] = 1); // second name used but not counted
@@ -533,10 +592,10 @@ fn image_order_and_parts() {
     let mut sw = vec![0u8; image_len(2).unwrap()];
     write_image(&mut sw, &dev, &st, &[(&w1, &p1), (&w2, &p2)]).unwrap();
     let a = IMAGE_HEAD_LEN;
-    let b = a + 1210;
+    let b = a + 1212;
     let tmp: Vec<u8> = sw[a..b].to_vec();
-    sw.copy_within(b..b + 1210, a);
-    sw[b..b + 1210].copy_from_slice(&tmp);
+    sw.copy_within(b..b + 1212, a);
+    sw[b..b + 1212].copy_from_slice(&tmp);
     assert_eq!(Image::parse(&sw).err(), Some(WireError::Order));
     // Length must match the count.
     assert!(Image::parse(&img[..img.len() - 1]).is_err());
@@ -552,20 +611,20 @@ fn image_order_and_parts() {
 fn archive_file_and_key_file() {
     let h = ArchiveHeader {
         salt: [7; 32],
-        image_len: 177 + 1210,
+        image_len: 177 + 1212,
     };
     let hb = h.to_bytes().unwrap();
     assert_eq!(&hb[..8], b"WFSSARCH");
     assert_eq!(hb[8], 1);
     assert!(hb[9..16].iter().all(|&x| x == 0));
-    assert_eq!(&hb[48..52], &1387u32.to_be_bytes());
+    assert_eq!(&hb[48..52], &1389u32.to_be_bytes());
     let mut file = hb.to_vec();
-    file.extend(std::iter::repeat_n(0xCC, 1387));
+    file.extend(std::iter::repeat_n(0xCC, 1389));
     file.extend([0xEE; 16]);
     let f = ArchiveHeader::split(&file).unwrap();
     assert_eq!(f.header, h);
     assert_eq!(f.aad, &hb);
-    assert_eq!(f.ciphertext.len(), 1387);
+    assert_eq!(f.ciphertext.len(), 1389);
     assert_eq!(f.tag, &[0xEE; 16]);
     assert!(ArchiveHeader::split(&file[..file.len() - 1]).is_err());
     let mut more = file.clone();
@@ -588,7 +647,7 @@ fn archive_file_and_key_file() {
     assert!(
         ArchiveHeader {
             salt: [0; 32],
-            image_len: 177 + 1210 * 65
+            image_len: 177 + 1212 * 65
         }
         .to_bytes()
         .is_err()

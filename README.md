@@ -23,7 +23,7 @@ This application allows you to send your phone's screen to any device on the loc
 
 ## ✨ Key Features  
 
-* **Watch** the screen of a paired PC or phone of the local network, with its sound, and ask to **control** it (the person there types a code shown here).
+* **Watch** the screen of a paired PC or phone of the local network, with its sound, and ask to **control** it (the person there types a code shown here, unless that PC lets this device in without confirmation: *Settings > Receiving > Ask for control by itself* then gives you control as soon as the picture opens, and again when a grant expires).
 * **Share** this device's screen to paired devices (Android 10 and later for the sound; turn on *Sound* before starting, and the device silences its own speakers while it sends). Android asks which screen or app to share; a notification stays up the whole time.
 * **Pair once** by scanning a QR code, typing a code, or with a PIN; after that a paired device is found on the network by itself.
 * **Adaptive picture**: the sharing device chooses size, frame rate and bitrate for the network and the viewers.

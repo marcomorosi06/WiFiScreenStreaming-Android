@@ -200,7 +200,7 @@ fn pair_watch_control() {
     t.cmd(Wr::new(cmd::WINDOW_CLOSE));
     r.cmd(Wr::new(cmd::BEACONS).bool(false));
     // Screen: ask every time; control: ask.
-    t.cmd(Wr::new(cmd::PERMISSION).u32(pair_t).u8(1).u8(1));
+    t.cmd(Wr::new(cmd::PERMISSION).u32(pair_t).u8(1).u8(1).u8(0).bool(false));
     std::thread::sleep(Duration::from_millis(500));
 
     // R watches: video, audio, control.
@@ -313,7 +313,7 @@ fn pair_watch_control() {
     let ae = t.wait(ev::AUDIO_ENCODER, 5, |e| e[1] == 1);
     assert_ne!(ae[2], epoch, "a new epoch for the new sharing");
     let epoch = ae[2];
-    t.cmd(Wr::new(cmd::PERMISSION).u32(pair_t).u8(2).u8(0));
+    t.cmd(Wr::new(cmd::PERMISSION).u32(pair_t).u8(2).u8(0).u8(0).bool(false));
     std::thread::sleep(Duration::from_millis(500));
     r.drain();
     r.seen.clear();
@@ -405,7 +405,7 @@ fn pair_watch_control() {
             .bool(false)
             .bool(false),
     );
-    t.cmd(Wr::new(cmd::PERMISSION).u32(pair_t).u8(2).u8(0));
+    t.cmd(Wr::new(cmd::PERMISSION).u32(pair_t).u8(2).u8(0).u8(0).bool(false));
     t.cmd(Wr::new(cmd::SHARING).bool(true));
     t.wait(ev::SHARING, 5, |e| e[1] == 1);
     std::thread::sleep(Duration::from_millis(500));

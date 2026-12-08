@@ -27,7 +27,7 @@ use wfss_core::rng::Rng;
 use wfss_core::secret::Secret;
 use wfss_core::writer::{Action as WAct, Side, Writer};
 use wfss_wire::chain::ChainRecord;
-use wfss_wire::store::{Control, Screen, Settings};
+use wfss_wire::store::{Control, Permissions, Screen, Settings};
 
 use crate::api::{Rd, Wr, cmd, ev, notice};
 use crate::net::{In, Udp, UdpId};
@@ -185,6 +185,10 @@ pub struct PairState {
     pub suspect: bool,
     pub screen: u8,
     pub control: u8,
+    /// Byte 790 of the record: the limit of a grant, 0 to 4.
+    pub limit: u8,
+    /// Bit 0 of byte 791: without confirmation also while in use.
+    pub while_used: bool,
     pub code: [u8; 9],
     pub name: Vec<u8>,
     pub blocked_opens: bool,
@@ -721,6 +725,12 @@ impl Host {
                     }
                     self.pairs_changed();
                 }
+                WAct::SettingsDone { ok, .. } => {
+                    if ok {
+                        self.t_switch_in_force();
+                    }
+                    self.switch_changed();
+                }
                 WAct::Library { events, pair } => {
                     let mut info = self.held.take().unwrap_or(Info {
                         events,
@@ -773,6 +783,8 @@ impl Host {
                     let _ = self.dev.set_policy(&policy);
                     self.open_wfas_socket();
                     self.emit(Wr::new(ev::READY));
+                    self.t_switch_in_force();
+                    self.switch_changed();
                     self.pairs_changed();
                     self.t.ingress_dirty = true;
                     self.run_deferred();
@@ -864,6 +876,9 @@ impl Host {
     }
 
     fn pair_suspect(&mut self, pair: u32) {
+        // Section 28.1: no control without confirmation for keys that may
+        // have been copied.
+        self.t_unattended_alarm(pair);
         // Every key held for the pair goes (section 4.3): the chain leaves
         // the ingress and the machine of R, the sessions close.
         self.t_pair_gone(pair, 6);
@@ -891,19 +906,17 @@ impl Host {
                 continue;
             };
             let guest = self.guests.contains_key(&pair);
-            let (screen, control) = self.writer.permission(pair).map_or((0, 0), |(s, c)| {
-                (
-                    match s {
-                        Screen::Never => 0,
-                        Screen::Ask => 1,
-                        Screen::Always => 2,
-                    },
-                    match c {
-                        Control::Never => 0,
-                        Control::Ask => 1,
-                    },
-                )
-            });
+            let p = self.writer.permission(pair).unwrap_or(Permissions::NONE);
+            let screen = match p.screen {
+                Screen::Never => 0,
+                Screen::Ask => 1,
+                Screen::Always => 2,
+            };
+            let control = match p.control {
+                Control::Never => 0,
+                Control::Ask => 1,
+                Control::Unattended => 2,
+            };
             let name = if let Some(g) = self.guests.get(&pair) {
                 clean_name(&g.name)
             } else {
@@ -921,6 +934,8 @@ impl Host {
                 suspect: info.suspect,
                 screen,
                 control,
+                limit: p.limit.level(),
+                while_used: p.while_used,
                 code,
                 name,
                 blocked_opens: blocked(Side::Opens),
@@ -940,6 +955,8 @@ impl Host {
                 .bool(p.suspect)
                 .u8(p.screen)
                 .u8(p.control)
+                .u8(p.limit)
+                .bool(p.while_used)
                 .bytes(&p.code)
                 .str16(&p.name)
                 .bool(p.blocked_opens)
@@ -1034,6 +1051,8 @@ impl Host {
                     s.multicast &= old.multicast;
                     s.super_blocked |= old.super_blocked;
                 }
+                // The switch of control without confirmation is not among
+                // these: only `cmd::UNATTENDED` changes it.
                 let _ = self.writer.set_settings(&s);
                 self.t.control.set_block_super(s.super_blocked);
                 self.writer_poll();
@@ -1136,7 +1155,17 @@ impl Host {
                 let pair = r.u32()?;
                 let screen = r.u8()?;
                 let control = r.u8()?;
-                self.t_set_permission(pair, screen, control);
+                let limit = r.u8()?;
+                let while_used = r.bool()?;
+                self.t_set_permission(pair, screen, control, limit, while_used);
+            }
+            cmd::UNATTENDED => {
+                let on = r.bool()?;
+                self.t_set_unattended(on);
+            }
+            cmd::IN_USE => {
+                let idle = r.u32()?;
+                self.t_in_use(idle);
             }
             cmd::ANSWER => {
                 let id = r.u64()?;

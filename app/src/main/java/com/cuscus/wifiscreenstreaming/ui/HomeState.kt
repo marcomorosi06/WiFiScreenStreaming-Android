@@ -125,6 +125,9 @@ class HomeState {
     var muted by mutableStateOf(false)
     var wantsInput by mutableStateOf(false)
     var sound by mutableStateOf(true)
+
+    /** Watching: control is asked by itself when the picture opens and after it expired (Viewer). */
+    var controlByItself by mutableStateOf(false)
     /** Milliseconds of sound kept ready before the speakers (SOUND_DELAYS). */
     var soundDelay by mutableStateOf(SOUND_DELAY_DEFAULT)
     /** The other device may grant control in this session (bit 2 of the flows). */

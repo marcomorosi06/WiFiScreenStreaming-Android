@@ -534,7 +534,7 @@ object Protocol {
 
     /** Screen 0 never, 1 ask, 2 always. Control is always never: this device grants none. */
     fun setScreenPermission(pair: WfssPair, screen: Int) {
-        host?.permission(pair.id, screen.coerceIn(0, 2), 0)
+        host?.permission(pair.id, screen.coerceIn(0, 2), 0, 0, false)
     }
 
     // ------------------------------------------------------------ storage

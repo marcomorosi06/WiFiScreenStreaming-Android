@@ -154,7 +154,7 @@ class MainActivity : ComponentActivity() {
         goFullScreen()
 
         remote = RemoteControl(this, state) { message -> status(message) }
-        viewer = Viewer({ liveSurface() ?: awaitSurface(3_000) }, viewerUi, WifiAwake(this, "watch"))
+        viewer = Viewer({ liveSurface() ?: awaitSurface(3_000) }, viewerUi, WifiAwake(this, "watch")) { state.wantsInput && state.controlByItself }
 
         forgetPreviousProtocol()
         // A volume silenced by a sharing that ended with the process comes back.
@@ -279,6 +279,7 @@ class MainActivity : ComponentActivity() {
         state.barX = p.getFloat("barX", 0.04f)
         state.barY = p.getFloat("barY", 0.94f)
         state.sound = p.getBoolean("sound", true)
+        state.controlByItself = p.getBoolean("controlByItself", false)
         state.soundDelay = p.getInt("soundDelay", SOUND_DELAY_DEFAULT).coerceIn(20, 500)
         state.pad = PadSettings.load(p)
         state.deviceName = Protocol.cleanName(p.getString("name", "") ?: "")
@@ -355,6 +356,7 @@ class MainActivity : ComponentActivity() {
         val edit = preferences().edit()
         when (key) {
             "sound" -> (value as Boolean).also { state.sound = it; edit.putBoolean(key, it) }
+            "controlByItself" -> (value as Boolean).also { state.controlByItself = it; edit.putBoolean(key, it) }
             "soundDelay" -> (value as Int).coerceIn(20, 500).also { state.soundDelay = it; edit.putInt(key, it) }
             "pad" -> (value as PadSettings).also {
                 state.pad = it

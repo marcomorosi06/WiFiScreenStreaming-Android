@@ -1,5 +1,5 @@
 // Stored formats (section 6 of the specification): the WFSS pair
-// record (790 bytes), the settings (136), the image (177 + 1210 p) and the
+// record (792 bytes), the settings (136), the image (177 + 1212 p) and the
 // archive file and key file around it. The image is read in place: parsing
 // checks every record once, and the pairs are then read from the checked
 // bytes without copies.
@@ -19,7 +19,7 @@ pub const DEVICE_RECORD_LEN: usize = 40;
 /// Length of the WFAS v3 pair record in the image.
 pub const WFAS_PAIR_LEN: usize = 420;
 /// Length of the WFSS pair record.
-pub const PAIR_LEN: usize = 790;
+pub const PAIR_LEN: usize = 792;
 /// Length of the settings.
 pub const SETTINGS_LEN: usize = 136;
 /// One pair in the image: the WFAS v3 record, then the WFSS record.
@@ -67,16 +67,109 @@ pub enum Screen {
     Always,
 }
 
-/// Permission to control mouse and keyboard.
+/// Permission to control mouse and keyboard (byte 789, section 6.5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
     /// 0: never.
     Never,
-    /// 1: ask every time (a stored 2 is read as 1).
+    /// 1: ask every time, with the code of the request (section 31.2).
     Ask,
+    /// 2: without confirmation (section 28.1): in force only while the
+    /// switch of the device is on (section 6.7, bit 5).
+    Unattended,
 }
 
-/// The WFSS pair record, 790 bytes (section 6.5). It holds the two chains:
+/// The longest a grant of control lasts from its start (byte 790, section
+/// 32.1). The levels grow with what they allow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limit {
+    /// 0: 30 minutes, the default.
+    Minutes30,
+    /// 1: one hour.
+    Hour1,
+    /// 2: four hours.
+    Hours4,
+    /// 3: eight hours.
+    Hours8,
+    /// 4: no limit of duration (the other ends of section 32.1 remain).
+    Unlimited,
+}
+
+impl Limit {
+    /// The byte of the record.
+    #[must_use]
+    pub fn level(self) -> u8 {
+        match self {
+            Self::Minutes30 => 0,
+            Self::Hour1 => 1,
+            Self::Hours4 => 2,
+            Self::Hours8 => 3,
+            Self::Unlimited => 4,
+        }
+    }
+
+    /// The limit of a byte of the record; `None` above 4.
+    #[must_use]
+    pub fn from_level(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Minutes30),
+            1 => Some(Self::Hour1),
+            2 => Some(Self::Hours4),
+            3 => Some(Self::Hours8),
+            4 => Some(Self::Unlimited),
+            _ => None,
+        }
+    }
+}
+
+/// The permissions of a pair: bytes 788 to 791 of its record (section
+/// 6.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Permissions {
+    /// Byte 788.
+    pub screen: Screen,
+    /// Byte 789.
+    pub control: Control,
+    /// Byte 790.
+    pub limit: Limit,
+    /// Byte 791, bit 0: a request without confirmation is granted without
+    /// a question even while this device is in use (section 28.1); off, it
+    /// is asked as with `Control::Ask` while the device is in use.
+    pub while_used: bool,
+}
+
+impl Permissions {
+    /// A pair made by pairing (section 6.5): screen and control "ask", 30
+    /// minutes.
+    pub const PAIRED: Self = Self {
+        screen: Screen::Ask,
+        control: Control::Ask,
+        limit: Limit::Minutes30,
+        while_used: false,
+    };
+
+    /// Nothing allowed: a pair found in an archive written without WFSS.
+    pub const NONE: Self = Self {
+        screen: Screen::Never,
+        control: Control::Never,
+        limit: Limit::Minutes30,
+        while_used: false,
+    };
+
+    /// One way to write each state (section 6.5): with control "never" the
+    /// limit is 30 minutes and bit 0 of byte 791 is zero; with control
+    /// "ask" that bit is zero.
+    #[must_use]
+    pub fn canonical(&self) -> bool {
+        match self.control {
+            Control::Never => self.limit == Limit::Minutes30 && !self.while_used,
+            Control::Ask => !self.while_used,
+            Control::Unattended => true,
+        }
+    }
+}
+
+/// The WFSS pair record, 792 bytes (section 6.5). It holds the two chains:
 /// erased when dropped.
 pub struct PairRecord {
     /// Static public key of the peer: binds this record to its WFAS v3
@@ -92,6 +185,11 @@ pub struct PairRecord {
     pub screen: Screen,
     /// Permission control.
     pub control: Control,
+    /// The longest a grant of control lasts.
+    pub limit: Limit,
+    /// A request without confirmation is granted even while this device is
+    /// in use.
+    pub while_used: bool,
 }
 
 impl Drop for PairRecord {
@@ -131,11 +229,24 @@ impl PairRecord {
         };
         let control = match r.u8()? {
             0 => Control::Never,
-            1 | 2 => Control::Ask,
+            1 => Control::Ask,
+            2 => Control::Unattended,
             _ => return Err(WireError::Range),
         };
+        let limit = Limit::from_level(r.u8()?).ok_or(WireError::Range)?;
+        let flags = r.u8()?;
         r.end()?;
-        if peer_pub.iter().all(|&x| x == 0) || !name_ok(&name) {
+        if flags & !1 != 0 {
+            return Err(WireError::Reserved);
+        }
+        let while_used = flags & 1 != 0;
+        let perms = Permissions {
+            screen,
+            control,
+            limit,
+            while_used,
+        };
+        if peer_pub.iter().all(|&x| x == 0) || !name_ok(&name) || !perms.canonical() {
             return Err(WireError::Range);
         }
         Ok(Self {
@@ -145,10 +256,36 @@ impl PairRecord {
             answers,
             screen,
             control,
+            limit,
+            while_used,
         })
     }
 
-    /// The 790 bytes, erased when dropped.
+    /// The permissions of the record (bytes 788 to 791).
+    #[must_use]
+    pub fn permissions(&self) -> Permissions {
+        Permissions {
+            screen: self.screen,
+            control: self.control,
+            limit: self.limit,
+            while_used: self.while_used,
+        }
+    }
+
+    /// Set the permissions (bytes 788 to 791); [`WireError::Range`] for a
+    /// state that is not canonical, which no record may hold.
+    pub fn set_permissions(&mut self, p: &Permissions) -> Result<(), WireError> {
+        if !p.canonical() {
+            return Err(WireError::Range);
+        }
+        self.screen = p.screen;
+        self.control = p.control;
+        self.limit = p.limit;
+        self.while_used = p.while_used;
+        Ok(())
+    }
+
+    /// The 792 bytes, erased when dropped.
     #[must_use]
     pub fn to_bytes(&self) -> Zeroizing<[u8; PAIR_LEN]> {
         let mut out = Zeroizing::new([0u8; PAIR_LEN]);
@@ -158,7 +295,7 @@ impl PairRecord {
         out
     }
 
-    /// Write the 790 bytes at the position of `w`, without a copy.
+    /// Write the 792 bytes at the position of `w`, without a copy.
     fn write(&self, w: &mut Writer<'_>) {
         w.bytes(&self.peer_pub);
         w.bytes(&self.name);
@@ -172,7 +309,10 @@ impl PairRecord {
         w.u8(match self.control {
             Control::Never => 0,
             Control::Ask => 1,
+            Control::Unattended => 2,
         });
+        w.u8(self.limit.level());
+        w.u8(u8::from(self.while_used));
     }
 }
 
@@ -180,7 +320,7 @@ impl PairRecord {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "five independent switches of the user, one bit each of byte 1 (section 6.7)"
+    reason = "six independent switches of the user, one bit each of byte 1 (section 6.7)"
 )]
 pub struct Settings {
     /// Maximum number of viewers, 1 to 16.
@@ -195,6 +335,8 @@ pub struct Settings {
     pub software_encoder_only: bool,
     /// Sharing on.
     pub sharing: bool,
+    /// Control without confirmation allowed on this device (section 28.1).
+    pub unattended: bool,
     /// The VPN or tunnel interfaces enabled by hand, at most 8, each 1 to
     /// 15 bytes of printable ASCII (section 6.7), NUL padded to 16.
     pub interfaces: [[u8; IFNAME_LEN]; INTERFACES],
@@ -211,6 +353,7 @@ impl Default for Settings {
             super_blocked: false,
             software_encoder_only: true,
             sharing: true,
+            unattended: false,
             interfaces: [[0; IFNAME_LEN]; INTERFACES],
             interface_count: 0,
         }
@@ -245,7 +388,7 @@ impl Settings {
             *i = r.arr()?;
         }
         r.end()?;
-        if flags & !0x1F != 0 {
+        if flags & !0x3F != 0 {
             return Err(WireError::Reserved);
         }
         let n = usize::from(count);
@@ -263,6 +406,7 @@ impl Settings {
             super_blocked: flags & 4 != 0,
             software_encoder_only: flags & 8 != 0,
             sharing: flags & 16 != 0,
+            unattended: flags & 32 != 0,
             interfaces,
             interface_count: count,
         })
@@ -278,7 +422,8 @@ impl Settings {
             | (u8::from(self.dscp) << 1)
             | (u8::from(self.super_blocked) << 2)
             | (u8::from(self.software_encoder_only) << 3)
-            | (u8::from(self.sharing) << 4));
+            | (u8::from(self.sharing) << 4)
+            | (u8::from(self.unattended) << 5));
         w.u8(self.interface_count);
         w.zeros(5);
         for i in &self.interfaces {

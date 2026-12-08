@@ -1038,7 +1038,8 @@ private fun ControlCard(state: HomeState, actions: StageActions, name: String) {
                             "$name most likely refuses the requests of this device for $pausedFor s more, after the last no. " +
                                 "On $name, the page of this device has \"accept the requests again\"."
                         } else {
-                            "Ask, then the person on $name types the code shown here within 30 s. A grant lasts 30 minutes at most."
+                            "Ask, then the person on $name types the code shown here within 30 s, unless $name lets this device in " +
+                                "without confirmation. A grant lasts 30 minutes, or what $name chose."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
